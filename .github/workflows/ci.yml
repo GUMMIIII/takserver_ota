@@ -17,14 +17,19 @@ jobs:
       fail-fast: false
       matrix:
         python: ["3.8", "3.14"]
+    # the official images, because the runners no longer carry the oldest supported Python
+    container: python:${{ matrix.python }}-slim
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
-        with:
-          python-version: ${{ matrix.python }}
+      - uses: actions/checkout@v5
       - name: Tests
         run: python -W error -m unittest discover -s tests -v
       - name: Command line
         run: python takota.py --version && python takota.py build --help >/dev/null
+
+  shell:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
       - name: Shell script
         run: bash -n setup.sh && shellcheck -S warning setup.sh
