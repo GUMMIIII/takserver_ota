@@ -139,6 +139,11 @@ Manifest, Name und Symbol aus den Ressourcen, die Beschreibung aus der Angabe
 `plugin-api`. ATAK lädt nur Plugins, die für die eigene Version gebaut sind; ein
 Verzeichnis für ATAK 5.9.0 nützt einem ATAK 5.8 nichts.
 
+Ein Symbol, das als fertiges Bild im APK liegt, wird unverändert übernommen. Viele
+Plugins bringen ihres nur als Vektorzeichnung, als adaptives Symbol oder in Ebenen mit;
+ein solches Symbol wird zu einem PNG mit 192 × 192 Pixeln gerechnet, so wie ein Gerät es
+zeigt.
+
 ---
 
 ## 5. Auf den TAK Server bringen
@@ -214,7 +219,7 @@ zwei Einträge in dessen `.pref`-Datei:
 | Problem | Was tun |
 |---------|---------|
 | `no usable APK found` | Die Quellen enthalten kein lesbares APK. `takota.py list …` zeigt, was gefunden und warum etwas übersprungen wurde. |
-| Ein Plugin hat kein Symbol | Sein Symbol ist nur eine Vektorzeichnung; ATAK zeigt dann ein Standardsymbol. Das Plugin funktioniert. |
+| Ein Plugin hat kein Symbol | Das APK nennt keines oder eines, das dieses Werkzeug nicht zeichnen kann; ATAK zeigt dann ein Standardsymbol. Das Plugin funktioniert. |
 | `product.infz` wird nicht ausgeliefert (404) | Falscher Ordner, oder der Nutzer des TAK Servers kann die Dateien nicht lesen (`chmod -R a+rX`). |
 | ATAK meldet einen SSL- oder Verbindungsfehler | Die Adresse muss Port 8443 und den Namen der TAK-Verbindung verwenden; siehe Abschnitt 6. |
 | ATAK zeigt keine Plugins | Die Adresse endet auf `/update`, nicht auf `/update/product.infz`. *Synchronisieren* (🔄) antippen. |

@@ -16,8 +16,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   shows what an archive contains without writing anything; `--summary` writes what was done
   as JSON.
 - **No Android SDK, no `aapt`.** The APKs are read directly: binary `AndroidManifest.xml`
-  and `resources.arsc`. Label, icon and description are resolved from the resources; an
-  adaptive icon (XML) is followed to its picture. Python 3.8+ is the only requirement.
+  and `resources.arsc`. Label, icon and description are resolved from the resources.
+  Python 3.8+ is the only requirement.
+- **Icons that are not a ready picture are rendered.** Many plugins ship their icon only
+  as a vector drawing; so far they appeared without one. Drawings (paths with curves and
+  arcs, fills, gradients, lines, groups, clip paths), adaptive icons (background and
+  foreground, cut to what a device shows) and layered icons (colour, drawing, PNG) now
+  become a 192 × 192 PNG. A layer in a format that cannot be read here (WebP, JPEG) is
+  taken as it is.
 - The output folder is replaced as a whole, completely or not at all (`--out`); `--keep`
   adds to what is already offered. Of several files with one package name the one with
   the highest version code is offered; the run names each file it left out and what it

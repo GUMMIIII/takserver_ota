@@ -13,6 +13,7 @@ Sources can be APK files, folders and zip archives (also zips inside zips), in a
 import argparse
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -34,18 +35,35 @@ MAX_APK_BYTES = 1024 ** 3              # one APK
 MAX_TOTAL_BYTES = 8 * 1024 ** 3        # everything unpacked from archives
 MAX_ZIP_DEPTH = 3
 MAX_PART_BYTES = 256 * 1024 ** 2       # manifest, resource table or icon inside an APK
+MAX_DRAWING_BYTES = 512 * 1024        # an icon that is a drawing (XML) and has to be rendered
+MAX_EDGES = 400000                     # … and the lines one of its paths may consist of
+MAX_PICTURE_SIDE = 1024                # … and the width and height of a picture among its layers
 
 # Resource ids of the android: attributes used here. Build tools may strip the attribute
 # names from the manifest; the ids always stay.
 A_LABEL, A_ICON, A_NAME, A_VALUE = 0x01010001, 0x01010002, 0x01010003, 0x01010024
 A_VERSION_CODE, A_VERSION_NAME, A_MIN_SDK = 0x0101021B, 0x0101021C, 0x0101020C
-A_DRAWABLE, A_ROUND_ICON = 0x01010199, 0x0101052C
+A_DRAWABLE, A_ROUND_ICON, A_SRC = 0x01010199, 0x0101052C, 0x01010119
+# … and of the attributes of vector drawings and their colours
+A_WIDTH, A_HEIGHT, A_VIEWPORT_W, A_VIEWPORT_H, A_ALPHA, A_TINT = 0x01010159, 0x01010155, 0x01010402, 0x01010403, 0x0101031F, 0x01010121
+A_PATH, A_FILL, A_STROKE, A_STROKE_WIDTH, A_LINE_CAP = 0x01010405, 0x01010404, 0x01010406, 0x01010407, 0x0101040B
+A_STROKE_ALPHA, A_FILL_ALPHA, A_FILL_TYPE = 0x010104CB, 0x010104CC, 0x0101051E
+A_ROTATION, A_PIVOT_X, A_PIVOT_Y, A_SCALE_X, A_SCALE_Y = 0x01010326, 0x010101B5, 0x010101B6, 0x01010324, 0x01010325
+A_TRANSLATE_X, A_TRANSLATE_Y = 0x0101045A, 0x0101045B
+A_COLOR, A_OFFSET, A_START_COLOR, A_CENTER_COLOR, A_END_COLOR = 0x010101A5, 0x01010514, 0x0101019D, 0x0101020B, 0x0101019E
+A_TYPE, A_CENTER_X, A_CENTER_Y, A_RADIUS = 0x010101A1, 0x010101A2, 0x010101A3, 0x010101A4
+A_START_X, A_START_Y, A_END_X, A_END_Y = 0x01010510, 0x01010511, 0x01010512, 0x01010513
 ATTR_NAMES = {"label": A_LABEL, "icon": A_ICON, "name": A_NAME, "value": A_VALUE, "versionCode": A_VERSION_CODE,
               "versionName": A_VERSION_NAME, "minSdkVersion": A_MIN_SDK, "drawable": A_DRAWABLE,
               "roundIcon": A_ROUND_ICON}
 
 T_REFERENCE, T_STRING, T_DYN_REFERENCE, T_INT_DEC, T_INT_HEX, T_BOOL = 0x01, 0x03, 0x07, 0x10, 0x11, 0x12
+# @android:color/… as vector drawings use them: darker_gray, white, black, transparent, background_dark, background_light
+ANDROID_COLORS = {0x01060000: 0xFFAAAAAA, 0x0106000B: 0xFFFFFFFF, 0x0106000C: 0xFF000000, 0x0106000D: 0x00000000,
+                  0x0106000E: 0xFF000000, 0x0106000F: 0xFFFFFFFF}
 ICON_DENSITY = 320                      # preferred density of the icon taken from the APK
+ICON_PIXELS = 192                       # width and height of an icon that is rendered here
+_NUMBER = re.compile(r"[-+]?(?:\d*\.\d+|\d+\.?)(?:[eE][-+]?\d+)?")
 
 
 class ApkError(Exception):
@@ -273,43 +291,682 @@ def _field(text):
     return re.sub(r"\s+", " ", (text or "").replace(",", " ")).strip()
 
 
-def _icon(z, res, resid, depth=0):
-    """Bytes of the best picture behind an icon resource, or None. An adaptive icon (XML) is
-    followed to its foreground picture."""
-    files = res.files(resid)
+# ──────────────────────────────────────────────────────────────────────────────
+#  Icons that are drawings
+# ──────────────────────────────────────────────────────────────────────────────
+# Many apps ship their icon only as a vector drawing (XML), alone or as the foreground of an
+# adaptive icon. product.inf wants a picture, so such a drawing is rendered here: paths with
+# curves and arcs, fills (also gradients), strokes, groups and clip paths.
+
+def _number(attr, default=0.0, res=None):
+    """A number attribute of binary XML (float, dimension, integer or text); with res also one
+    that names a resource."""
+    if not attr:
+        return default
+    vtype, value, raw = attr
+    if vtype in (T_REFERENCE, T_DYN_REFERENCE) and res:
+        for _config, vt, v in res.values(value):
+            if vt in (0x04, 0x05, 0x06, T_INT_DEC, T_INT_HEX):
+                return _number((vt, v, None), default)
+        return default
+    if vtype == 0x04:
+        return struct.unpack("<f", struct.pack("<I", value))[0]
+    if vtype in (0x05, 0x06):                            # dimension or fraction: 24 bit mantissa, 2 bit radix
+        mantissa = (value >> 8) - (0x1000000 if value & 0x80000000 else 0)
+        return mantissa * (1.0, 1 / 128.0, 1 / 32768.0, 1 / 8388608.0)[(value >> 4) & 3]
+    if vtype in (T_INT_DEC, T_INT_HEX):
+        return float(value - 0x100000000 if value & 0x80000000 else value)
+    if vtype == T_STRING:
+        try:
+            return float(raw)
+        except (TypeError, ValueError):
+            return default
+    return default
+
+
+def _rgba(argb):
+    return ((argb >> 16 & 255) / 255.0, (argb >> 8 & 255) / 255.0, (argb & 255) / 255.0, (argb >> 24 & 255) / 255.0)
+
+
+def _mul(m, n):
+    """Matrix for „first n, then m“. A matrix (a, b, c, d, e, f) maps x → a·x + c·y + e, y → b·x + d·y + f."""
+    return (m[0] * n[0] + m[2] * n[1], m[1] * n[0] + m[3] * n[1], m[0] * n[2] + m[2] * n[3], m[1] * n[2] + m[3] * n[3],
+            m[0] * n[4] + m[2] * n[5] + m[4], m[1] * n[4] + m[3] * n[5] + m[5])
+
+
+def _arc(x0, y0, rx, ry, turn, large, sweep, x, y):
+    """An elliptical arc of path data as cubic curves [(x1, y1, x2, y2, x, y)]."""
+    rx, ry = abs(rx), abs(ry)
+    if not rx or not ry:
+        return [(x0, y0, x, y, x, y)]                    # no radius: a straight line
+    c, s = math.cos(math.radians(turn)), math.sin(math.radians(turn))
+    dx, dy = (x0 - x) / 2.0, (y0 - y) / 2.0
+    u, v = c * dx + s * dy, -s * dx + c * dy
+    grow = u * u / (rx * rx) + v * v / (ry * ry)
+    if grow > 1:                                         # radii too small to reach: scaled up
+        rx, ry = rx * math.sqrt(grow), ry * math.sqrt(grow)
+    below = rx * rx * v * v + ry * ry * u * u
+    k = math.sqrt(max(0.0, rx * rx * ry * ry - below) / below) if below else 0.0
+    if bool(large) == bool(sweep):
+        k = -k
+    cu, cv = k * rx * v / ry, -k * ry * u / rx
+    cx, cy = c * cu - s * cv + (x0 + x) / 2.0, s * cu + c * cv + (y0 + y) / 2.0
+    start = math.atan2((v - cv) / ry, (u - cu) / rx)
+    span = math.atan2((-v - cv) / ry, (-u - cu) / rx) - start
+    if sweep and span < 0:
+        span += 2 * math.pi
+    elif not sweep and span > 0:
+        span -= 2 * math.pi
+    parts = max(1, int(math.ceil(abs(span) / (math.pi / 2) - 1e-9)))
+    step = span / parts
+    h = 4.0 / 3.0 * math.tan(step / 4.0)
+
+    def at(p, q):
+        return cx + c * rx * p - s * ry * q, cy + s * rx * p + c * ry * q
+
+    out = []
+    for i in range(parts):
+        a, b = start + i * step, start + (i + 1) * step
+        ca, sa, cb, sb = math.cos(a), math.sin(a), math.cos(b), math.sin(b)
+        out.append(at(ca - h * sa, sa + h * ca) + at(cb + h * sb, sb - h * cb) + ((x, y) if i == parts - 1 else at(cb, sb)))
+    return out
+
+
+def _commands(text):
+    """Path data (the notation of SVG) as absolute commands:
+    [("M", x, y) | ("L", x, y) | ("C", x1, y1, x2, y2, x, y) | ("Z",)]. ValueError if unreadable."""
+    out, pos, end = [], 0, len(text)
+    x = y = sx = sy = 0.0
+    cmd, bend = "", None                                 # bend: the last control point, for S and T
+
+    def num(flag=False):
+        nonlocal pos
+        while pos < end and text[pos] in " ,\t\r\n":
+            pos += 1
+        if flag and pos < end and text[pos] in "01":     # the flags of an arc may stand without a separator
+            pos += 1
+            return text[pos - 1] == "1"
+        m = _NUMBER.match(text, pos)
+        if not m:
+            raise ValueError("path data")
+        pos = m.end()
+        return float(m.group())
+
+    while True:
+        while pos < end and text[pos] in " ,\t\r\n":
+            pos += 1
+        if pos >= end:
+            return out
+        if text[pos].isalpha():
+            cmd = text[pos]
+            pos += 1
+            if cmd in "Zz":
+                out.append(("Z",))
+                x, y, bend = sx, sy, None
+                continue
+        elif cmd in ("", "Z", "z"):
+            raise ValueError("path data")
+        k, rel = cmd.upper(), cmd.islower()
+        ox, oy = (x, y) if rel else (0.0, 0.0)
+        if not out and k != "M":
+            raise ValueError("path data")
+        if k == "M":
+            x, y = num() + ox, num() + oy
+            sx, sy, bend = x, y, None
+            out.append(("M", x, y))
+            cmd = "l" if rel else "L"                    # further number pairs are lines
+        elif k in ("L", "H", "V"):
+            if k != "V":
+                x = num() + ox
+            if k != "H":
+                y = num() + oy
+            bend = None
+            out.append(("L", x, y))
+        elif k in ("C", "S"):
+            if k == "C":
+                x1, y1 = num() + ox, num() + oy
+            else:
+                x1, y1 = (2 * x - bend[1], 2 * y - bend[2]) if bend and bend[0] == "C" else (x, y)
+            x2, y2 = num() + ox, num() + oy
+            x, y = num() + ox, num() + oy
+            bend = ("C", x2, y2)
+            out.append(("C", x1, y1, x2, y2, x, y))
+        elif k in ("Q", "T"):
+            if k == "Q":
+                qx, qy = num() + ox, num() + oy
+            else:
+                qx, qy = (2 * x - bend[1], 2 * y - bend[2]) if bend and bend[0] == "Q" else (x, y)
+            px, py = x, y
+            x, y = num() + ox, num() + oy
+            bend = ("Q", qx, qy)
+            out.append(("C", px + (qx - px) * 2 / 3.0, py + (qy - py) * 2 / 3.0,
+                        x + (qx - x) * 2 / 3.0, y + (qy - y) * 2 / 3.0, x, y))
+        elif k == "A":
+            rx, ry, turn, large, sweep = num(), num(), num(), num(True), num(True)
+            px, py = x, y
+            x, y = num() + ox, num() + oy
+            bend = None
+            out.extend(("C",) + curve for curve in _arc(px, py, rx, ry, turn, large, sweep, x, y))
+        else:
+            raise ValueError("path data")
+
+
+def _outline(commands, m):
+    """A path in pixels: [(closed, [(x, y), …])], curves as short lines."""
+    a, b, c, d, e, f = m
+    subs, pts = [], []
+    for cmd in commands:
+        if cmd[0] == "Z":
+            if len(pts) > 1:
+                subs.append((True, pts))
+            pts = pts[:1]                                # what follows without M starts where this began
+            continue
+        xy = [(a * cmd[i] + c * cmd[i + 1] + e, b * cmd[i] + d * cmd[i + 1] + f) for i in range(1, len(cmd), 2)]
+        if cmd[0] == "M":
+            if len(pts) > 1:
+                subs.append((False, pts))
+            pts = xy
+        elif cmd[0] == "L":
+            pts.append(xy[0])
+        else:
+            (x0, y0), (x1, y1), (x2, y2), (x3, y3) = pts[-1], xy[0], xy[1], xy[2]
+            length = math.hypot(x1 - x0, y1 - y0) + math.hypot(x2 - x1, y2 - y1) + math.hypot(x3 - x2, y3 - y2)
+            n = int(min(48, max(2, length / 2.5)))
+            for i in range(1, n + 1):
+                t = i / float(n)
+                u = 1 - t
+                pts.append((u * u * u * x0 + 3 * u * u * t * x1 + 3 * u * t * t * x2 + t * t * t * x3,
+                            u * u * u * y0 + 3 * u * u * t * y1 + 3 * u * t * t * y2 + t * t * t * y3))
+    if len(pts) > 1:
+        subs.append((False, pts))
+    return subs
+
+
+def _stroke(subs, half, round_ends):
+    """Lines of the given half width as polygons that all turn the same way (to be filled
+    without the even-odd rule): a rectangle for each piece, a disc for each corner."""
+    disc = [(math.cos(i * math.pi / 4) * half, -math.sin(i * math.pi / 4) * half) for i in range(8)]
+    out = []
+    for closed, pts in subs:
+        for (x0, y0), (x1, y1) in list(zip(pts, pts[1:])) + ([(pts[-1], pts[0])] if closed else []):
+            dx, dy = x1 - x0, y1 - y0
+            length = math.hypot(dx, dy)
+            if length < 1e-9:
+                continue
+            nx, ny = -dy / length * half, dx / length * half
+            out.append([(x0 + nx, y0 + ny), (x1 + nx, y1 + ny), (x1 - nx, y1 - ny), (x0 - nx, y0 - ny)])
+        for x, y in (pts if closed or round_ends else pts[1:-1]):
+            out.append([(x + dx, y + dy) for dx, dy in disc])
+    return out
+
+
+def _coverage(polygons, width, height, even_odd=False):
+    """How much of each pixel the polygons cover (0…1, row by row)."""
+    edges = []
+    for pts in polygons:
+        for i in range(len(pts)):
+            (x0, y0), (x1, y1) = pts[i - 1], pts[i]      # the last point connects to the first
+            if y0 == y1:
+                continue
+            turn = 1
+            if y0 > y1:
+                x0, y0, x1, y1, turn = x1, y1, x0, y0, -1
+            if y1 > 0 and y0 < height:
+                edges.append((y0, y1, x0, (x1 - x0) / (y1 - y0), turn))
+    if len(edges) > MAX_EDGES:
+        raise ValueError("drawing too large")
+    edges.sort()
+    cover = [0.0] * (width * height)
+    active, nxt, lines = [], 0, 4                        # 4 scan lines per pixel row, exact along the row
+    for py in range(height):
+        part, step, hit = [0.0] * (width + 1), [0.0] * (width + 2), False
+        for line in range(lines):
+            y = py + (line + 0.5) / lines
+            while nxt < len(edges) and edges[nxt][0] <= y:
+                active.append(edges[nxt])
+                nxt += 1
+            if not active:
+                continue
+            active = [e for e in active if e[1] > y]
+            cuts = sorted((e[2] + (y - e[0]) * e[3], e[4]) for e in active)
+            inside = 0
+            for i in range(len(cuts) - 1):
+                inside = inside ^ 1 if even_odd else inside + cuts[i][1]
+                if not inside:
+                    continue
+                xa, xb = max(cuts[i][0], 0.0), min(cuts[i + 1][0], float(width))
+                if xb <= xa:
+                    continue
+                hit = True
+                ia, ib = int(xa), int(xb)
+                if ia == ib:
+                    part[ia] += xb - xa
+                else:
+                    part[ia] += ia + 1 - xa
+                    part[ib] += xb - ib
+                    step[ia + 1] += 1.0
+                    step[ib] -= 1.0
+        if hit:
+            run, base = 0.0, py * width
+            for x in range(width):
+                run += step[x]
+                share = (part[x] + run) / lines
+                if share > 0:
+                    cover[base + x] = share if share < 1.0 else 1.0
+    return cover
+
+
+def _blend(canvas, width, cover, paint, opacity, clip):
+    """Put a paint – (r, g, b, a) or a function of the pixel – onto the canvas where cover says so.
+    The canvas holds r, g, b, a per pixel, colours already multiplied by a."""
+    plain = None if callable(paint) else paint
+    for i, share in enumerate(cover):
+        if share <= 0:
+            continue
+        if clip is not None:
+            share *= clip[i]
+        r, g, b, a = plain or paint(i % width + 0.5, i // width + 0.5)
+        a *= share * opacity
+        if a <= 0:
+            continue
+        j, rest = 4 * i, 1.0 - a
+        canvas[j] = r * a + canvas[j] * rest
+        canvas[j + 1] = g * a + canvas[j + 1] * rest
+        canvas[j + 2] = b * a + canvas[j + 2] * rest
+        canvas[j + 3] = a + canvas[j + 3] * rest
+
+
+def _gradient(z, res, nodes, matrix, depth):
+    """A <gradient> as a function pixel → (r, g, b, a); the gradient is given in the coordinates of its path."""
+    root = nodes[0][2]
+    stops = []
+    for d, tag, attrs in nodes[1:]:
+        colour = _paint(z, res, attrs.get(A_COLOR), None, depth + 1) if d == 1 and tag == "item" else None
+        if isinstance(colour, tuple):
+            stops.append((_number(attrs.get(A_OFFSET)), colour))
+    if not stops:
+        for offset, key in ((0.0, A_START_COLOR), (0.5, A_CENTER_COLOR), (1.0, A_END_COLOR)):
+            colour = _paint(z, res, root.get(key), None, depth + 1)
+            if isinstance(colour, tuple):
+                stops.append((offset, colour))
+    if not stops:
+        return None
+    stops.sort(key=lambda s: s[0])
+    if len(stops) == 1 or matrix is None:
+        return stops[-1][1]
+    a, b, c, d, e, f = matrix
+    det = a * d - b * c
+    if not det:
+        return stops[-1][1]
+    kind = int(_number(root.get(A_TYPE)))
+    x0, y0 = _number(root.get(A_START_X)), _number(root.get(A_START_Y))
+    dx, dy = _number(root.get(A_END_X)) - x0, _number(root.get(A_END_Y)) - y0
+    cx, cy, radius = _number(root.get(A_CENTER_X)), _number(root.get(A_CENTER_Y)), _number(root.get(A_RADIUS))
+    if (kind == 0 and not dx * dx + dy * dy) or (kind == 1 and radius <= 0):
+        return stops[-1][1]
+
+    def paint(px, py):
+        x, y = (d * (px - e) - c * (py - f)) / det, (a * (py - f) - b * (px - e)) / det
+        if kind == 0:
+            t = ((x - x0) * dx + (y - y0) * dy) / (dx * dx + dy * dy)
+        elif kind == 1:
+            t = math.hypot(x - cx, y - cy) / radius
+        else:
+            t = math.atan2(y - cy, x - cx) / (2 * math.pi) % 1.0
+        if t <= stops[0][0]:
+            return stops[0][1]
+        for (t0, c0), (t1, c1) in zip(stops, stops[1:]):
+            if t <= t1:
+                k = (t - t0) / (t1 - t0) if t1 > t0 else 1.0
+                return tuple(p + (q - p) * k for p, q in zip(c0, c1))
+        return stops[-1][1]
+
+    return paint
+
+
+def _paint(z, res, attr, matrix, depth=0):
+    """What a colour attribute of a drawing stands for: (r, g, b, a), a function of the pixel
+    (gradient), or None for nothing."""
+    if not attr or depth > 4:
+        return None
+    vtype, value = attr[0], attr[1]
+    if 0x1C <= vtype <= 0x1F:
+        return _rgba(value)
+    if vtype == 0x02:                                    # a colour of the theme, unknown here: neutral grey
+        return (0.5, 0.5, 0.5, 1.0)
+    if vtype not in (T_REFERENCE, T_DYN_REFERENCE) or not res or not value:
+        return None
+    if value >> 24 == 0x01:                              # a colour of Android itself, not part of the APK
+        return _rgba(ANDROID_COLORS[value]) if value in ANDROID_COLORS else (0.5, 0.5, 0.5, 1.0)
+    for _config, vt, v in res.values(value):
+        if 0x1C <= vt <= 0x1F:
+            return _rgba(v)
+        if vt != T_STRING:
+            continue
+        data = _read(z, res.pool[v])                     # a colour that is a file: gradient or colour list
+        if not data or data[:2] != b"\x03\x00" or len(data) > MAX_DRAWING_BYTES:
+            continue
+        nodes = parse_xml(data)
+        if nodes and nodes[0][1] == "gradient":
+            return _gradient(z, res, nodes, matrix, depth)
+        items = [attrs for d, tag, attrs in nodes if d == 1 and tag == "item" and attrs.get(A_COLOR)]
+        plain = [attrs for attrs in items if set(attrs) <= {A_COLOR, A_ALPHA}]      # the one without a condition
+        if items:
+            return _paint(z, res, (plain or items)[-1][A_COLOR], matrix, depth + 1)
+    return None
+
+
+def _vector(z, res, nodes, size, zoom):
+    """A <vector> drawing as size × size pixels (r, g, b, a per pixel, colours multiplied by a)."""
+    root = nodes[0][2]
+
+    def num(attrs, key, default=0.0):
+        return _number(attrs.get(key), default, res)
+
+    vw, vh = num(root, A_VIEWPORT_W), num(root, A_VIEWPORT_H)
+    w, h = num(root, A_WIDTH), num(root, A_HEIGHT)
+    if vw <= 0 or vh <= 0:
+        vw, vh = w, h
+    if w <= 0 or h <= 0:
+        w, h = vw, vh
+    if not (vw > 0 and vh > 0):
+        raise ValueError("drawing without a size")
+    fit = size * zoom / max(w, h)
+    canvas = [0.0] * (4 * size * size)
+    stack = [(0, (w * fit / vw, 0.0, 0.0, h * fit / vh, (size - w * fit) / 2.0, (size - h * fit) / 2.0), None)]
+    for depth, tag, attrs in nodes[1:]:
+        while len(stack) > 1 and stack[-1][0] >= depth:
+            stack.pop()                                  # the group has ended
+        matrix, clip = stack[-1][1], stack[-1][2]
+        if tag == "group":
+            turn = math.radians(num(attrs, A_ROTATION))
+            gx, gy = num(attrs, A_SCALE_X, 1.0), num(attrs, A_SCALE_Y, 1.0)
+            px, py = num(attrs, A_PIVOT_X), num(attrs, A_PIVOT_Y)
+            ga, gb, gc, gd = math.cos(turn) * gx, math.sin(turn) * gx, -math.sin(turn) * gy, math.cos(turn) * gy
+            local = (ga, gb, gc, gd, num(attrs, A_TRANSLATE_X) + px - ga * px - gc * py,
+                     num(attrs, A_TRANSLATE_Y) + py - gb * px - gd * py)
+            stack.append((depth, _mul(matrix, local), clip))
+            continue
+        data = attrs.get(A_PATH) if tag in ("path", "clip-path") else None
+        if not data:
+            continue
+        text = data[2] if data[0] == T_STRING else res.text(data[1]) if data[0] in (T_REFERENCE, T_DYN_REFERENCE) else ""
+        subs = _outline(_commands(text or ""), matrix)
+        shapes = [pts for _closed, pts in subs if len(pts) > 2]
+        if tag == "clip-path":                           # holds for what follows in this group
+            cover = _coverage(shapes, size, size)
+            stack[-1] = (stack[-1][0], matrix, cover if clip is None else [p * q for p, q in zip(cover, clip)])
+            continue
+        fill = _paint(z, res, attrs.get(A_FILL), matrix)
+        if fill is not None and shapes:
+            _blend(canvas, size, _coverage(shapes, size, size, num(attrs, A_FILL_TYPE) == 1), fill,
+                   num(attrs, A_FILL_ALPHA, 1.0), clip)
+        stroke, width = _paint(z, res, attrs.get(A_STROKE), matrix), num(attrs, A_STROKE_WIDTH)
+        if stroke is not None and width >= 0:            # no width given: Android draws a line one pixel wide
+            half = max(0.5, width * math.sqrt(abs(matrix[0] * matrix[3] - matrix[1] * matrix[2])) / 2.0)
+            _blend(canvas, size, _coverage(_stroke(subs, half, num(attrs, A_LINE_CAP) > 0), size, size), stroke,
+                   num(attrs, A_STROKE_ALPHA, 1.0), clip)
+    tint, alpha = _paint(z, res, root.get(A_TINT), None), min(1.0, max(0.0, num(root, A_ALPHA, 1.0)))
+    if isinstance(tint, tuple) or alpha < 1.0:
+        for i in range(0, len(canvas), 4):
+            a = canvas[i + 3] * alpha
+            if isinstance(tint, tuple):                  # the tint replaces every colour, the shape stays
+                a *= tint[3]
+                canvas[i:i + 4] = [tint[0] * a, tint[1] * a, tint[2] * a, a]
+            else:
+                canvas[i:i + 4] = [canvas[i] * alpha, canvas[i + 1] * alpha, canvas[i + 2] * alpha, a]
+    return canvas
+
+
+def _png(width, height, canvas):
+    rows = bytearray()
+    for y in range(height):
+        rows.append(0)
+        for i in range(4 * y * width, 4 * (y + 1) * width, 4):
+            a = canvas[i + 3]
+            if a <= 0:
+                rows += b"\0\0\0\0"
+            else:
+                rows += bytes(min(255, int(v * 255 + 0.5)) for v in (canvas[i] / a, canvas[i + 1] / a, canvas[i + 2] / a, a))
+
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, 8, 6, 0, 0, 0)) + \
+        chunk(b"IDAT", zlib.compress(bytes(rows), 9)) + chunk(b"IEND", b"")
+
+
+def _pixels(data):
+    """A PNG picture as (width, height, bytes with r, g, b, a per pixel). ValueError for what is
+    not read here: other formats, interlaced pictures, 16 bits per channel."""
+    if data[:8] != b"\x89PNG\r\n\x1a\n":
+        raise ValueError("no PNG")
+    head, palette, clear, packed, pos = None, b"", b"", [], 8
+    while pos + 8 <= len(data):
+        n, tag = struct.unpack_from(">I4s", data, pos)
+        body = data[pos + 8:pos + 8 + n]
+        if tag == b"IHDR" and len(body) >= 13:
+            head = struct.unpack(">IIBBBBB", body[:13])
+        elif tag == b"PLTE":
+            palette = body
+        elif tag == b"tRNS":
+            clear = body
+        elif tag == b"IDAT":
+            packed.append(body)
+        pos += 12 + n
+    if not head:
+        raise ValueError("PNG without a header")
+    w, h, bits, kind, _compression, _filter, interlaced = head
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}.get(kind)
+    if not channels or interlaced or not (bits == 8 or (bits in (1, 2, 4) and channels == 1)) or \
+            not 0 < w <= MAX_PICTURE_SIDE or not 0 < h <= MAX_PICTURE_SIDE:
+        raise ValueError("this kind of PNG is not read")
+    stride, step = (w * channels * bits + 7) // 8, max(1, channels * bits // 8)
+    unpack = zlib.decompressobj()
+    raw = unpack.decompress(b"".join(packed), (stride + 1) * h)
+    if len(raw) < (stride + 1) * h:
+        raise ValueError("PNG cut short")
+    out, before = bytearray(), bytearray(stride)
+    for y in range(h):
+        how, line = raw[y * (stride + 1)], bytearray(raw[y * (stride + 1) + 1:(y + 1) * (stride + 1)])
+        if how == 1:                                     # each row is stored as differences: to the left …
+            for i in range(step, stride):
+                line[i] = (line[i] + line[i - step]) & 255
+        elif how == 2:                                   # … to the row above …
+            for i in range(stride):
+                line[i] = (line[i] + before[i]) & 255
+        elif how == 3:                                   # … to the mean of both …
+            for i in range(stride):
+                line[i] = (line[i] + (((line[i - step] if i >= step else 0) + before[i]) >> 1)) & 255
+        elif how == 4:                                   # … or to the nearest of left, above and upper left
+            for i in range(stride):
+                a, b, c = (line[i - step], before[i], before[i - step]) if i >= step else (0, before[i], 0)
+                pa, pb, pc = abs(b - c), abs(a - c), abs(a + b - 2 * c)
+                line[i] = (line[i] + (a if pa <= pb and pa <= pc else b if pb <= pc else c)) & 255
+        elif how:
+            raise ValueError("damaged PNG")
+        before = line
+        if bits < 8:                                     # several pixels in one byte
+            line = bytearray((byte >> shift) & ((1 << bits) - 1) for byte in line for shift in range(8 - bits, -1, -bits))[:w]
+        row = bytearray(b"\xff" * (4 * w))
+        if kind == 6:
+            row = line
+        elif kind == 2:
+            row[0::4], row[1::4], row[2::4] = line[0::3], line[1::3], line[2::3]
+        elif kind == 3:
+            for n in range(3):
+                row[n::4] = line.translate(bytes(palette[3 * i + n] if 3 * i + n < len(palette) else 0 for i in range(256)))
+            row[3::4] = line.translate(bytes(clear[i] if i < len(clear) else 255 for i in range(256)))
+        else:
+            top = (1 << bits) - 1 if kind == 0 else 255
+            grey = line[0::channels].translate(bytes(min(255, i * 255 // top) for i in range(256)))
+            row[0::4], row[1::4], row[2::4] = grey, grey, grey
+            if kind == 4:
+                row[3::4] = line[1::2]
+        out += row
+    return w, h, bytes(out)
+
+
+def _put(canvas, size, picture, zoom):
+    """A picture onto the canvas, as large as fits (times zoom), centred."""
+    w, h, px = picture
+    scale = size * zoom / float(max(w, h))
+    n = min(4, max(1, int(math.ceil(1.0 / scale))))      # points looked at per pixel and direction when shrinking
+    left, top = (size - w * scale) / 2.0, (size - h * scale) / 2.0
+    cols = [[int((x + (i + 0.5) / n - left) / scale) for i in range(n)] for x in range(size)]
+    cols = [[u for u in us if 0 <= u < w] for us in cols]
+    for y in range(size):
+        rows = [v for v in (int((y + (i + 0.5) / n - top) / scale) for i in range(n)) if 0 <= v < h]
+        if not rows:
+            continue
+        for x in range(size):
+            r = g = b = a = 0
+            for v in rows:
+                for u in cols[x]:
+                    i = 4 * (v * w + u)
+                    alpha = px[i + 3]
+                    r, g, b, a = r + px[i] * alpha, g + px[i + 1] * alpha, b + px[i + 2] * alpha, a + alpha
+            if a:
+                j, k = 4 * (y * size + x), 255.0 * n * n
+                rest = 1.0 - a / k
+                canvas[j:j + 4] = [r / 255.0 / k + canvas[j] * rest, g / 255.0 / k + canvas[j + 1] * rest,
+                                   b / 255.0 / k + canvas[j + 2] * rest, a / k + canvas[j + 3] * rest]
+
+
+def _render(z, res, parts, adaptive):
+    """Colours, drawings and pictures on top of each other as a PNG picture, None if nothing is
+    to be seen. Of an adaptive icon the launcher shows the middle two thirds, so that part is
+    drawn. ValueError if a picture among them cannot be read."""
+    size, zoom = ICON_PIXELS, 1.5 if adaptive else 1.0
+    canvas = [0.0] * (4 * size * size)
+    for kind, what in parts:
+        if kind == "color":
+            _blend(canvas, size, [1.0] * (size * size), what, 1.0, None)
+        elif kind == "picture":
+            _put(canvas, size, _pixels(what), zoom)
+        elif kind == "vector":
+            top = _vector(z, res, what, size, zoom)
+            for i in range(0, len(top), 4):
+                a = top[i + 3]
+                if a > 0:
+                    canvas[i:i + 4] = [top[i + n] + canvas[i + n] * (1.0 - a) for n in range(4)]
+    if adaptive:                                         # the tile gets round corners, as on a device
+        r = 0.2 * size
+        tile = "M%g,0H%gA%g,%g 0 0 1 %g,%gV%gA%g,%g 0 0 1 %g,%gH%gA%g,%g 0 0 1 0,%gV%gA%g,%g 0 0 1 %g,0Z" % (
+            r, size - r, r, r, size, r, size - r, r, r, size - r, size, r, r, r, size - r, r, r, r, r)
+        mask = _coverage([pts for _closed, pts in _outline(_commands(tile), (1.0, 0.0, 0.0, 1.0, 0.0, 0.0))], size, size)
+        for i, share in enumerate(mask):
+            if share < 1.0:
+                canvas[4 * i:4 * i + 4] = [v * share for v in canvas[4 * i:4 * i + 4]]
+    if not any(canvas[i] > 0.004 for i in range(3, len(canvas), 4)):
+        return None
+    return _png(size, size, canvas)
+
+
+def _files(z, res, resid):
+    """The files behind a drawable or mipmap, the best first: [(kind, bytes)] with PNG pictures
+    (the one nearest to ICON_DENSITY first), then other pictures, then XML drawables."""
     rated = []
-    for density, path in files:
+    for density, path in res.files(resid):
         d = 160 if density in (0, 0xFFFF) else density
         rated.append((abs(d - ICON_DENSITY), -d, path))
-    others = []                                          # (0, picture that is no PNG) and (1, binary XML)
+    out = []
     for _score, _d, path in sorted(rated):
         try:
             data = _read(z, path)
         except (ApkError, zipfile.BadZipFile, OSError, zlib.error):
             continue
-        if not data:
-            continue
-        if _image(data) == "png":
-            return data
-        if _image(data):
-            others.append((0, data))                     # other picture formats: only if there is no PNG
-        elif data[:2] == b"\x03\x00":
-            others.append((1, data))
-    for is_xml, data in sorted(others, key=lambda x: x[0]):
-        if not is_xml:
-            return data
-        if depth >= 3:
+        kind = _image(data) or ("xml" if data[:2] == b"\x03\x00" else None) if data else None
+        if kind:
+            out.append(({"png": 0, "xml": 2}.get(kind, 1), len(out), kind, data))
+    return [(kind, data) for _rank, _n, kind, data in sorted(out)]
+
+
+def _target(nodes, i):
+    """The drawable an element points to: its own attribute or that of the first element inside."""
+    for n, (depth, _tag, attrs) in enumerate(nodes[i:]):
+        if n and depth <= nodes[i][0]:
+            break
+        if attrs.get(A_DRAWABLE) or attrs.get(A_SRC):
+            return attrs.get(A_DRAWABLE) or attrs.get(A_SRC)
+    return None
+
+
+def _parts(z, res, nodes, depth):
+    """What an XML drawable consists of, the lowest first:
+    [("picture", bytes) | ("vector", elements) | ("color", (r, g, b, a))]."""
+    root = nodes[0][1]
+    if root == "vector":
+        return [("vector", nodes)]
+    if root in ("adaptive-icon", "layer-list"):
+        out = []
+        for wanted in (("background", "foreground") if root == "adaptive-icon" else ("item",)):
+            for i, (d, tag, _attrs) in enumerate(nodes):
+                if d == 1 and tag == wanted:
+                    out += _layers(z, res, _target(nodes, i), depth + 1)
+        return out
+    return _layers(z, res, _target(nodes, 0), depth + 1)    # a wrapper (inset, bitmap, selector …)
+
+
+def _layers(z, res, attr, depth=0):
+    """The drawable an attribute names, as parts to put on top of each other (see _parts)."""
+    if not attr or depth > 6:
+        return []
+    vtype, value = attr[0], attr[1]
+    if 0x1C <= vtype <= 0x1F:
+        return [("color", _rgba(value))]
+    if vtype not in (T_REFERENCE, T_DYN_REFERENCE) or not value:
+        return []
+    for _config, vt, v in res.values(value):
+        if 0x1C <= vt <= 0x1F:
+            return [("color", _rgba(v))]
+    for kind, data in _files(z, res, value):
+        if kind != "xml":
+            return [("picture", data)]
+        if len(data) > MAX_DRAWING_BYTES:
             continue
         try:
             nodes = parse_xml(data)
         except ApkError:
             continue
-        for _depth, tag, attrs in nodes:                 # the background alone would be a blank tile
-            ref = attrs.get(A_DRAWABLE)
-            if tag == "foreground" and ref and ref[0] in (T_REFERENCE, T_DYN_REFERENCE):
-                found = _icon(z, res, ref[1], depth + 1)
-                if found:
-                    return found
+        parts = _parts(z, res, nodes, depth) if nodes else []
+        if parts:
+            return parts
+    return []
+
+
+def _icon(z, res, resid):
+    """The icon as a picture (bytes), or None. A ready picture is taken as it is. An icon that is
+    put together – a drawing, an adaptive icon, layers – is rendered as the device shows it.
+    Where that is not possible (a layer in a format not read here), the topmost picture of
+    the foreground is taken."""
+    for kind, data in _files(z, res, resid):
+        if kind != "xml":
+            return data
+        if len(data) > MAX_DRAWING_BYTES:
+            continue
+        try:
+            nodes = parse_xml(data)
+            if not nodes:
+                continue
+            adaptive = nodes[0][1] == "adaptive-icon"
+            if adaptive:                                 # the background alone would be a blank tile
+                front, back = ([part for i, (d, tag, _a) in enumerate(nodes) if d == 1 and tag == wanted
+                                for part in _layers(z, res, _target(nodes, i), 1)] for wanted in ("foreground", "background"))
+                parts = back + front
+            else:
+                front = parts = _parts(z, res, nodes, 0)
+        except (ApkError, LookupError, struct.error):
+            continue
+        if not front:
+            continue
+        try:
+            picture = _render(z, res, parts, adaptive)
+        except (ApkError, ValueError, ArithmeticError, LookupError, struct.error, zlib.error):
+            picture = None                               # something in it this cannot draw
+        pictures = [part for k, part in front if k == "picture"]
+        if picture or pictures:
+            return picture or pictures[-1]
     return None
 
 
@@ -372,7 +1029,7 @@ def read_apk(path, want_icon=True):
         if want_icon and res and icon and icon[0] in (T_REFERENCE, T_DYN_REFERENCE):
             try:
                 info["icon"] = _icon(z, res, icon[1])
-            except (zipfile.BadZipFile, OSError, struct.error, IndexError, zlib.error):
+            except (ApkError, zipfile.BadZipFile, OSError, struct.error, IndexError, zlib.error):
                 info["icon"] = None
     return info
 
@@ -500,13 +1157,13 @@ def _left_out(info, kept):
             "kept": kept["label"] or "", "kept_file": kept["shown"]}
 
 
-def _examine(collector, log):
+def _examine(collector, log, icons=True):
     """Read every collected APK; of several files with one package name keep the highest version
     code (of equal ones the first)."""
     builds = {}
     for path, shown, unpacked in collector.found:
         try:
-            info = read_apk(path)
+            info = read_apk(path, icons)
         except ApkError as e:
             collector.skipped.append((shown, str(e)))
             log("  ! %s: %s" % (shown, e))
@@ -693,7 +1350,7 @@ def main(argv=None):
                 collector = Collector(work, lambda _m: None)
                 for s in a.sources:
                     collector.add(os.path.abspath(s))
-                products, dropped = _examine(collector, lambda _m: None)
+                products, dropped = _examine(collector, lambda _m: None, icons=False)
                 for q in products:
                     q.update(file=q["shown"], icon_file="", size=os.path.getsize(q["path"]), sha256="",
                              label=_field(q["label"]) or q["shown"], description=_field(q["description"]))

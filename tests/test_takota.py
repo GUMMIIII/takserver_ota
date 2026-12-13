@@ -9,10 +9,12 @@ import json
 import os
 import shutil
 import stat
+import struct
 import sys
 import tempfile
 import unittest
 import zipfile
+import zlib
 
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, HERE)
@@ -20,7 +22,7 @@ sys.path.insert(0, os.path.dirname(HERE))
 
 import apkbuilder as ab      # noqa: E402
 import takota                # noqa: E402
-from apkbuilder import Ref   # noqa: E402
+from apkbuilder import Color, Dim, Float, Ref   # noqa: E402
 
 
 class Base(unittest.TestCase):
@@ -79,7 +81,7 @@ class ReadApk(Base):
             ("background", {"drawable": Ref(0x7F030000)}, []), ("foreground", {"drawable": Ref(0x7F010001)}, [])]))
         files["res/drawable-xxhdpi/fg.png"] = ab.PNG + b"foreground"
         self.assertEqual(takota.read_apk(ab.write(self.path("a.apk"), manifest, resources, files))["icon"], ab.PNG + b"foreground")
-        # a foreground that is a drawing only: no icon, not the bare background
+        # a foreground that cannot be drawn: no icon, not the bare background
         resources[0x7F010001] = [(ab.config(), "res/drawable/fg.xml")]
         resources[0x7F030000] = [(ab.config(480), "res/drawable-xxhdpi/bg.png")]
         files.update({"res/drawable/fg.xml": ab.xml(("vector", {}, [])), "res/drawable-xxhdpi/bg.png": ab.PNG + b"background"})
@@ -144,6 +146,207 @@ class ReadApk(Base):
                 takota.read_apk(self.path("fuzz.apk"))
             except takota.ApkError:
                 pass
+
+
+def png(width, height, pixels, kind=6, how=0, bits=8, extra=b""):
+    """A PNG file. pixels: per pixel the samples of its kind – (r, g, b, a), (r, g, b), (grey, a),
+    (grey,) or (palette index,); how: the row filter (0…4) used for every row; extra: chunks
+    before the picture data (palette, transparency)."""
+    def chunk(tag, data):
+        return struct.pack(">I", len(data)) + tag + data + struct.pack(">I", zlib.crc32(tag + data) & 0xFFFFFFFF)
+
+    channels = {0: 1, 2: 3, 3: 1, 4: 2, 6: 4}[kind]
+    step, packed, before = max(1, channels * bits // 8), b"", None
+    for y in range(height):
+        samples = [v for p in pixels[y * width:(y + 1) * width] for v in p]
+        if bits < 8:                                     # several pixels in one byte
+            samples += [0] * (-len(samples) % (8 // bits))
+            samples = [sum(v << (8 - bits - bits * i) for i, v in enumerate(samples[n:n + 8 // bits]))
+                       for n in range(0, len(samples), 8 // bits)]
+        before = before or [0] * len(samples)
+        line = []
+        for i, v in enumerate(samples):
+            a, b, c = (samples[i - step], before[i], before[i - step]) if i >= step else (0, before[i], 0)
+            near = min((abs(b - c), 0, a), (abs(a - c), 1, b), (abs(a + b - 2 * c), 2, c))[2]
+            line.append((v - (0, a, b, (a + b) // 2, near)[how]) & 255)
+        packed += bytes([how] + line)
+        before = samples
+    return b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", width, height, bits, kind, 0, 0, 0)) + extra + \
+        chunk(b"IDAT", zlib.compress(packed)) + chunk(b"IEND", b"")
+
+
+def shown(picture):
+    """(width, height, function x, y → (r, g, b, a)) of a PNG as takota writes it."""
+    assert picture[:8] == b"\x89PNG\r\n\x1a\n", picture[:8]
+    chunks, pos = {}, 8
+    while pos < len(picture):
+        n, tag = struct.unpack_from(">I4s", picture, pos)
+        body = picture[pos + 8:pos + 8 + n]
+        assert struct.unpack_from(">I", picture, pos + 8 + n)[0] == zlib.crc32(tag + body) & 0xFFFFFFFF, tag
+        chunks[tag] = chunks.get(tag, b"") + body
+        pos += 12 + n
+    width, height, bits, kind = struct.unpack(">IIBB", chunks[b"IHDR"][:10])
+    assert (bits, kind) == (8, 6), (bits, kind)
+    raw = zlib.decompress(chunks[b"IDAT"])
+    assert len(raw) == height * (4 * width + 1) and not any(raw[y * (4 * width + 1)] for y in range(height))
+    return width, height, lambda x, y: tuple(raw[y * (4 * width + 1) + 1 + 4 * x:y * (4 * width + 1) + 5 + 4 * x])
+
+
+def vector(*children, **attrs):
+    """A drawing of 24 × 24 units (8 pixels each in the rendered icon)."""
+    size = attrs.pop("size", 24)
+    return ("vector", dict({"width": Dim(size), "height": Dim(size), "viewportWidth": Float(size),
+                            "viewportHeight": Float(size)}, **attrs), list(children))
+
+
+def shape(data, **attrs):
+    return ("path", dict({"pathData": data}, **attrs), [])
+
+
+RED, BLUE, WHITE, NOTHING = (255, 0, 0, 255), (0, 0, 255, 255), (255, 255, 255, 255), (0, 0, 0, 0)
+LEFT_HALF, ALL = "M0,0h12v24h-12z", "M0,0h24v24h-24z"
+
+
+class Icons(Base):
+    """Icons that are not a ready picture: drawings, adaptive icons, layers."""
+
+    def icon(self, root, resources=None, files=None):
+        manifest, res, content = ab.plugin()
+        res[0x7F010000] = [(ab.config(0xFFFE), "res/drawable/ic.xml")]
+        res.update(resources or {})
+        content["res/drawable/ic.xml"] = ab.xml(root)
+        content.update(files or {})
+        return takota.read_apk(ab.write(self.path("icon.apk"), manifest, res, content))["icon"]
+
+    def at(self, root, *points, **kw):
+        width, height, pixel = shown(self.icon(root, **kw))
+        self.assertEqual((width, height), (192, 192))
+        return [pixel(x, y) for x, y in points]
+
+    def test_icon_that_is_a_drawing_becomes_a_picture(self):
+        self.assertEqual(self.at(vector(shape(LEFT_HALF, fillColor=Color(0xFFFF0000))), (40, 100), (95, 100), (96, 100), (150, 100)),
+                         [RED, RED, NOTHING, NOTHING])
+
+    def test_path_data_in_all_its_spellings(self):
+        self.assertEqual(takota._commands("M1 2 3 4h1v1H0V0z"), [("M", 1, 2), ("L", 3, 4), ("L", 4, 4), ("L", 4, 5), ("L", 0, 5),
+                                                                  ("L", 0, 0), ("Z",)])
+        self.assertEqual(takota._commands("m1.5.5-3e1,2"), [("M", 1.5, 0.5), ("L", -28.5, 2.5)])
+        self.assertEqual(takota._commands("M0,0C0,10 10,10 10,0S20,-10 20,0")[2], ("C", 10, -10, 20, -10, 20, 0))
+        self.assertEqual(takota._commands("M0,0Q3,0 3,3T6,6"), [("M", 0, 0), ("C", 2, 0, 3, 1, 3, 3), ("C", 3, 5, 4, 6, 6, 6)])
+        self.assertEqual(takota._commands("M2,12a10,10 0 1020,0"), takota._commands("M 2 12 a 10 10 0 1 0 20 0"))
+        for broken in ("L1,2", "M1,2X", "M1", "M1,2z3"):
+            with self.assertRaises(ValueError):
+                takota._commands(broken)
+
+    def test_arcs_make_a_circle(self):
+        width, height, pixel = shown(self.icon(vector(shape("M2,12a10,10 0 1 0 20,0a10,10 0 1 0 -20,0z", fillColor=Color(0xFF000000)))))
+        area = sum(pixel(x, y)[3] for y in range(height) for x in range(width)) / 255.0
+        self.assertAlmostEqual(area / (3.14159265 * 80 * 80), 1.0, delta=0.01)
+        self.assertEqual([pixel(96, 96)[3], pixel(96, 20)[3], pixel(8, 8)[3], pixel(184, 184)[3]], [255, 255, 0, 0])
+
+    def test_fill_rule(self):
+        ring = "M2,2h20v20h-20zM8,8h8v8h-8z"
+        self.assertEqual(self.at(vector(shape(ring, fillColor=Color(0xFFFF0000))), (30, 96), (96, 96)), [RED, RED])
+        self.assertEqual(self.at(vector(shape(ring, fillColor=Color(0xFFFF0000), fillType=1)), (30, 96), (96, 96)), [RED, NOTHING])
+
+    def test_lines(self):
+        line = self.at(vector(shape("M4,12h16", strokeColor=Color(0xFF0000FF), strokeWidth=Float(2))),
+                       (96, 96), (96, 90), (96, 101), (96, 84), (96, 108), (28, 96), (164, 96))
+        self.assertEqual(line, [BLUE, BLUE, BLUE, NOTHING, NOTHING, NOTHING, NOTHING])
+        # no width given: Android draws such a line one pixel wide
+        hair = self.at(vector(shape("M4,12h16", strokeColor=Color(0xFF0000FF))), (96, 95), (96, 96), (96, 92), (96, 99))
+        self.assertEqual([p[3] > 100 for p in hair], [True, True, False, False])
+        # fill and line of one path: the line lies on top
+        both = self.at(vector(shape("M6,6h12v12h-12z", fillColor=Color(0xFFFF0000), strokeColor=Color(0xFF0000FF),
+                                    strokeWidth=Float(2))), (96, 96), (48, 96))
+        self.assertEqual(both, [RED, BLUE])
+
+    def test_groups_move_turn_and_clip(self):
+        red = shape(LEFT_HALF, fillColor=Color(0xFFFF0000))
+        self.assertEqual(self.at(vector(("group", {"translateX": Float(12)}, [red])), (40, 100), (150, 100)), [NOTHING, RED])
+        turned = ("group", {"rotation": Float(90), "pivotX": Float(12), "pivotY": Float(12)}, [red])
+        self.assertEqual(self.at(vector(turned), (100, 40), (100, 150)), [RED, NOTHING])
+        half = ("group", {"scaleX": Float(0.5), "scaleY": Float(0.5)}, [red])
+        self.assertEqual(self.at(vector(half, red), (150, 100)), [NOTHING])
+        self.assertEqual(self.at(vector(half), (40, 40), (40, 100), (60, 40)), [RED, NOTHING, NOTHING])
+        clipped = ("group", {}, [("clip-path", {"pathData": "M0,0h24v12h-24z"}, []), shape(ALL, fillColor=Color(0xFFFF0000))])
+        after = shape("M0,20h24v4h-24z", fillColor=Color(0xFF0000FF))       # outside the group nothing is clipped
+        self.assertEqual(self.at(vector(clipped, after), (96, 40), (96, 150), (96, 180)), [RED, NOTHING, BLUE])
+
+    def test_colours_and_sizes_from_resources(self):
+        resources = {0x7F030000: [(ab.config(), Color(0xFF00FF00))], 0x7F030001: [(ab.config(), "res/color/list.xml")],
+                     0x7F040000: [(ab.config(), Dim(24))]}
+        files = {"res/color/list.xml": ab.xml(("selector", {}, [("item", {"color": Color(0xFF0000FF), "state_pressed": True}, []),
+                                                                ("item", {"color": Ref(0x7F030000)}, [])]))}
+        root = vector(shape(LEFT_HALF, fillColor=Ref(0x7F030000)), shape("M12,0h12v12h-12z", fillColor=Ref(0x0106000B)),
+                      shape("M12,12h12v12h-12z", fillColor=Ref(0x7F030001)), width=Ref(0x7F040000), height=Ref(0x7F040000))
+        self.assertEqual(self.at(root, (40, 100), (150, 40), (150, 150), resources=resources, files=files),
+                         [(0, 255, 0, 255), WHITE, (0, 255, 0, 255)])
+
+    def test_gradient(self):
+        resources = {0x7F030001: [(ab.config(), "res/color/g.xml")]}
+        files = {"res/color/g.xml": ab.xml(("gradient", {"startX": Float(0), "startY": Float(0), "endX": Float(24), "endY": Float(0), "type": 0}, [
+            ("item", {"offset": Float(0), "color": Color(0xFFFF0000)}, []), ("item", {"offset": Float(1), "color": Color(0xFF0000FF)}, [])]))}
+        left, middle, right = self.at(vector(shape(ALL, fillColor=Ref(0x7F030001))), (1, 96), (96, 96), (190, 96),
+                                      resources=resources, files=files)
+        self.assertTrue(left[0] > 245 and left[2] < 10 and right[2] > 245 and right[0] < 10, (left, right))
+        self.assertTrue(abs(middle[0] - 127) < 4 and abs(middle[2] - 128) < 4 and middle[3] == 255, middle)
+
+    def test_tint_and_transparency(self):
+        root = vector(shape(LEFT_HALF, fillColor=Color(0xFFFF0000), fillAlpha=Float(0.5)), tint=Color(0xFF0000FF))
+        (pixel,) = self.at(root, (40, 100))
+        self.assertEqual(pixel[:3], (0, 0, 255))
+        self.assertTrue(abs(pixel[3] - 128) <= 1, pixel)
+
+    def test_adaptive_icon_of_colour_and_drawing_becomes_a_tile(self):
+        root = ("adaptive-icon", {}, [("foreground", {"drawable": Ref(0x7F010001)}, []), ("background", {"drawable": Ref(0x7F030000)}, [])])
+        resources = {0x7F010001: [(ab.config(), "res/drawable/fg.xml")], 0x7F030000: [(ab.config(), Color(0xFF336699))]}
+        files = {"res/drawable/fg.xml": ab.xml(vector(shape("M36,36h36v36h-36z", fillColor=Color(0xFFFFFFFF)), size=108))}
+        # the device shows the middle two thirds of both layers, with round corners
+        self.assertEqual(self.at(root, (96, 96), (60, 96), (40, 96), (96, 4), (1, 1), (190, 190), resources=resources, files=files),
+                         [WHITE, WHITE, (0x33, 0x66, 0x99, 255), (0x33, 0x66, 0x99, 255), NOTHING, NOTHING])
+
+    def test_layers_of_colour_and_picture_are_merged(self):
+        root = ("layer-list", {}, [("item", {"drawable": Ref(0x7F030000)}, []), ("item", {}, [("bitmap", {"src": Ref(0x7F010001)}, [])])])
+        resources = {0x7F010001: [(ab.config(480), "res/drawable/top.png")], 0x7F030000: [(ab.config(), Color(0xFF262626))]}
+        files = {"res/drawable/top.png": png(2, 2, [RED, NOTHING, NOTHING, BLUE], how=4)}
+        self.assertEqual(self.at(root, (48, 48), (144, 48), (48, 144), (144, 144), resources=resources, files=files),
+                         [RED, (0x26, 0x26, 0x26, 255), (0x26, 0x26, 0x26, 255), BLUE])
+        # a picture this cannot read (here: no real PNG) is taken as it is rather than left out
+        files["res/drawable/top.png"] = ab.PNG + b"top"
+        self.assertEqual(self.icon(root, resources=resources, files=files), ab.PNG + b"top")
+        resources[0x7F010001] = [(ab.config(480), "res/drawable/top.webp")]
+        files["res/drawable/top.webp"] = ab.WEBP
+        self.assertEqual(self.icon(root, resources=resources, files=files), ab.WEBP)
+
+    def test_png_pictures_of_every_kind_are_read(self):
+        many = [((i * 37 + 11) % 256, (i * 91 + 5) % 256, (i * i * 53) % 256, (i * 29 + 200) % 256) for i in range(63)]
+        for how in range(5):                             # every way a row can be stored
+            self.assertEqual(takota._pixels(png(9, 7, many, how=how)), (9, 7, bytes(v for p in many for v in p)), how)
+            self.assertEqual(takota._pixels(png(9, 7, [p[:3] for p in many], kind=2, how=how)),
+                             (9, 7, bytes(v for p in many for v in p[:3] + (255,))), how)
+        pixels = [(10, 20, 30, 255), (200, 100, 50, 128), (0, 0, 0, 0), (255, 255, 255, 255), (1, 2, 3, 4), (250, 5, 130, 77)]
+        self.assertEqual(takota._pixels(png(3, 2, [(p[0], p[3]) for p in pixels], kind=4, how=3)),
+                         (3, 2, bytes(v for p in pixels for v in (p[0], p[0], p[0], p[3]))))
+        self.assertEqual(takota._pixels(png(3, 2, [(p[0],) for p in pixels], kind=0, how=1)),
+                         (3, 2, bytes(v for p in pixels for v in (p[0], p[0], p[0], 255))))
+        self.assertEqual(takota._pixels(png(3, 2, [(1,), (0,), (1,), (1,), (1,), (0,)], kind=0, bits=1))[2],
+                         bytes(v for bit in (1, 0, 1, 1, 1, 0) for v in (255 * bit, 255 * bit, 255 * bit, 255)))
+        palette = struct.pack(">I4s", 9, b"PLTE") + bytes([255, 0, 0, 0, 255, 0, 0, 0, 255]) + b"\0\0\0\0" + \
+            struct.pack(">I4s", 2, b"tRNS") + bytes([255, 64]) + b"\0\0\0\0"
+        self.assertEqual(takota._pixels(png(3, 2, [(0,), (1,), (2,), (2,), (1,), (0,)], kind=3, bits=2, extra=palette))[2],
+                         bytes(RED + (0, 255, 0, 64) + BLUE + BLUE + (0, 255, 0, 64) + RED))
+        interlaced = bytearray(png(3, 2, pixels))
+        interlaced[28] = 1
+        for unread in (bytes(interlaced), png(1, 1, [(0, 0, 0, 0, 0, 0, 0, 0)], bits=16), ab.PNG, ab.WEBP, b""):
+            with self.assertRaises(ValueError):
+                takota._pixels(unread)
+
+    def test_drawing_that_cannot_be_read_or_shows_nothing_is_no_icon(self):
+        self.assertIsNone(self.icon(vector(shape("M0,0 this is no path", fillColor=Color(0xFFFF0000)))))
+        self.assertIsNone(self.icon(vector(shape(ALL))))                    # no colour: nothing to see
+        self.assertIsNone(self.icon(("vector", {}, [shape(ALL, fillColor=Color(0xFFFF0000))])))     # no size
+        self.assertIsNone(self.icon(("shape", {}, [])))
 
 
 class Build(Base):

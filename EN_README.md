@@ -138,6 +138,10 @@ label and icon from the resources, description from the meta-data `app_desc`, an
 ATAK version the plugin was built for from the meta-data `plugin-api`. ATAK only loads
 plugins built for its own version; a repository for ATAK 5.9.0 is of no use to ATAK 5.8.
 
+An icon that is a ready picture is copied as it is. Many plugins ship theirs only as a
+vector drawing, as an adaptive icon or as layers; such an icon is rendered into a PNG of
+192 × 192 pixels, the way a device shows it.
+
 ---
 
 ## 5. Getting it onto the TAK Server
@@ -207,7 +211,7 @@ two entries in its `.pref` file:
 | Problem | What to do |
 |---------|------------|
 | `no usable APK found` | The sources contain no readable APK. `takota.py list …` shows what was found and why files were skipped. |
-| A plugin has no icon | Its icon is a vector drawing only; ATAK then shows a default icon. The plugin works. |
+| A plugin has no icon | The APK names none, or one this tool cannot draw; ATAK then shows a default icon. The plugin works. |
 | `product.infz` is not served (404) | Wrong folder, or the TAK Server user cannot read the files (`chmod -R a+rX`). |
 | ATAK shows an SSL or connection error | The URL must use port 8443 and the host of the TAK connection; see section 6. |
 | ATAK shows no plugins | The URL ends in `/update`, not in `/update/product.infz`. Tap *Sync* (🔄). |

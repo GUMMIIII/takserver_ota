@@ -5,13 +5,49 @@ import zipfile
 
 ANDROID = {"label": 0x01010001, "icon": 0x01010002, "name": 0x01010003, "value": 0x01010024,
            "versionCode": 0x0101021B, "versionName": 0x0101021C, "minSdkVersion": 0x0101020C,
-           "drawable": 0x01010199, "roundIcon": 0x0101052C}
+           "drawable": 0x01010199, "roundIcon": 0x0101052C, "src": 0x01010119,
+           # vector drawings and their colours
+           "width": 0x01010159, "height": 0x01010155, "viewportWidth": 0x01010402, "viewportHeight": 0x01010403,
+           "alpha": 0x0101031F, "tint": 0x01010121, "pathData": 0x01010405, "fillColor": 0x01010404,
+           "strokeColor": 0x01010406, "strokeWidth": 0x01010407, "strokeLineCap": 0x0101040B,
+           "strokeAlpha": 0x010104CB, "fillAlpha": 0x010104CC, "fillType": 0x0101051E,
+           "rotation": 0x01010326, "pivotX": 0x010101B5, "pivotY": 0x010101B6, "scaleX": 0x01010324,
+           "scaleY": 0x01010325, "translateX": 0x0101045A, "translateY": 0x0101045B,
+           "color": 0x010101A5, "offset": 0x01010514, "startColor": 0x0101019D, "centerColor": 0x0101020B,
+           "endColor": 0x0101019E, "type": 0x010101A1, "centerX": 0x010101A2, "centerY": 0x010101A3,
+           "gradientRadius": 0x010101A4, "startX": 0x01010510, "startY": 0x01010511, "endX": 0x01010512,
+           "endY": 0x01010513}
 PNG = b"\x89PNG\r\n\x1a\n" + b"\0" * 24
 WEBP = b"RIFF\x10\0\0\0WEBPVP8 " + b"\0" * 8
 
 
 class Ref(int):
     """A reference to a resource (@0x7f…)."""
+
+
+class Color(int):
+    """A colour, 0xAARRGGBB."""
+
+
+class Float(float):
+    """A number with a fraction (android:viewportWidth="24.0")."""
+
+
+class Dim(int):
+    """A dimension in dp (android:width="24dp")."""
+
+
+def _typed(value):
+    """(type, data) of a value that is neither text nor a plain integer, else None."""
+    if isinstance(value, Ref):
+        return 0x01, int(value)
+    if isinstance(value, Color):
+        return 0x1C, int(value)
+    if isinstance(value, Dim):
+        return 0x05, (int(value) << 8) | 1
+    if isinstance(value, Float):
+        return 0x04, struct.unpack("<I", struct.pack("<f", value))[0]
+    return None
 
 
 def _len8(n):
@@ -36,8 +72,8 @@ def pool(strings, utf8=False):
 
 def xml(root, utf8=False, strip_names=False):
     """root = (tag, {attribute: value}, [children]). Attributes named in ANDROID get their
-    resource id; a value is a str, an int or a Ref. strip_names empties the attribute names
-    in the string pool, as resource shrinkers do."""
+    resource id; a value is a str, an int, a bool, a Ref, a Color, a Float or a Dim. strip_names
+    empties the attribute names in the string pool, as resource shrinkers do."""
     attrs, strings = [], []
 
     def walk(node):
@@ -63,8 +99,8 @@ def xml(root, utf8=False, strip_names=False):
         rows = b""
         for key, value in values.items():
             name = attrs.index(key) if key in ANDROID else sid(key)
-            if isinstance(value, Ref):
-                rows += struct.pack("<IIIHBBI", 0xFFFFFFFF, name, 0xFFFFFFFF, 8, 0, 0x01, int(value))
+            if _typed(value):
+                rows += struct.pack("<IIIHBBI", 0xFFFFFFFF, name, 0xFFFFFFFF, 8, 0, *_typed(value))
             elif isinstance(value, bool):
                 rows += struct.pack("<IIIHBBI", 0xFFFFFFFF, name, 0xFFFFFFFF, 8, 0, 0x12, 0xFFFFFFFF if value else 0)
             elif isinstance(value, int):
@@ -92,8 +128,8 @@ def config(density=0, lang=""):
 
 
 def arsc(resources, utf8=True, layout="plain"):
-    """resources = {resource id: [(config(…), value)]}; value is a str (string or file path)
-    or a Ref. layout: plain, sparse or offset16 (the three ways a type chunk lists its entries)."""
+    """resources = {resource id: [(config(…), value)]}; value is a str (string or file path),
+    a Ref, a Color, a Float or a Dim. layout: plain, sparse or offset16 (the three ways a type chunk lists its entries)."""
     strings = []
 
     def sid(s):
@@ -114,8 +150,8 @@ def arsc(resources, utf8=True, layout="plain"):
             for index in sorted(entries):
                 offsets[index] = len(data)
                 value = entries[index]
-                if isinstance(value, Ref):
-                    data += struct.pack("<HHIHBBI", 8, 0, 0, 8, 0, 0x01, int(value))
+                if _typed(value):
+                    data += struct.pack("<HHIHBBI", 8, 0, 0, 8, 0, *_typed(value))
                 else:
                     data += struct.pack("<HHIHBBI", 8, 0, 0, 8, 0, 0x03, sid(value))
             if layout == "sparse":
