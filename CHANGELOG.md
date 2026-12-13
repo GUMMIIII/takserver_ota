@@ -6,6 +6,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [Unreleased]
+
+### Planned
+
+- Tracking ideas? Open a [feature request](https://github.com/GUMMIIII/takserver_ota/issues/new?template=feature_request.yml).
+
+---
+
 ## [0.2.0] – 2026-12-13
 
 ### Added
@@ -53,10 +61,6 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
   arguments to `takota.py`.
 - An APK whose launcher icon is an adaptive icon got an XML file under the name `.png`.
 - A damaged APK in the folder stopped the whole run; it is now skipped and named.
-
-### Planned
-
-- Tracking ideas? Open a [feature request](https://github.com/GUMMIIII/takserver_ota/issues/new?template=feature_request.yml).
 
 ---
 
