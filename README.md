@@ -1,4 +1,4 @@
-# TAKOTA – civTAK OTA Bundle Generator
+# TAKOTA – ATAK update repository for your TAK Server
 
 [![License: AGPL v3](https://img.shields.io/github/license/GUMMIIII/takserver_ota?color=blue)](LICENSE)
 [![Latest Release](https://img.shields.io/github/v/release/GUMMIIII/takserver_ota?label=release)](https://github.com/GUMMIIII/takserver_ota/releases)
@@ -6,9 +6,9 @@
 [![Issues](https://img.shields.io/github/issues/GUMMIIII/takserver_ota)](https://github.com/GUMMIIII/takserver_ota/issues)
 [![Stars](https://img.shields.io/github/stars/GUMMIIII/takserver_ota?style=social)](https://github.com/GUMMIIII/takserver_ota/stargazers)
 
-Automatically generate `product.inf` + `product.infz` from ATAK plugin APKs and serve them via your civTAK server for over-the-air (OTA) distribution to connected ATAK clients.
+Turn ATAK plugin APKs — or the zip archive they came in — into the folder a TAK Server offers to its clients: the APKs, their icons, `product.inf` and `product.infz`. ATAK then installs and updates the plugins over the air.
 
-> Last tested: May 2026 · TAKServer 5.x · ATAK 5.x
+One file, Python 3.8+, no Android SDK and no `aapt`: the APKs are read directly.
 
 ---
 
@@ -33,35 +33,29 @@ I'll try to respond within a few days. Bigger changes (new features, refactors) 
 
 ## Quick Start
 
-**Windows**
-```powershell
-.\install_windows.ps1
+**On the server**
+```bash
+python3 takota.py build --out /opt/tak/webcontent/update ATAK-CIV_5.9.0_loadout.zip
 ```
 
-**Linux**
+**Look into an archive first**
 ```bash
-bash setup.sh
+python3 takota.py list ATAK-CIV_5.9.0_loadout.zip
 ```
 
-**Direct (Python 3 required)**
-```bash
-python takota_gui.py
-```
+**With a window** — Windows: `.\install_windows.ps1` · Linux: `bash setup.sh` · anywhere: `python3 takota_gui.py`
+
+ATAK fetches the result from `https://SERVER:8443/update` (*Settings → Tool Preferences → TAK Package Mgmt → Update Server*). Use port 8443 of the TAK Server itself: ATAK relies on the certificates of its TAK connection and does not accept a public certificate from a reverse proxy in front.
 
 ---
 
-## Companion: Full TAKServer + MDM Platform
+## Development
 
-If you're looking for a complete self-hosted TAKServer deployment with OpenVPN, Matrix, Mumble, Nextcloud, Headwind MDM, and SSO baked in — check the companion repo **[GUMMIIII/TAKSERVER_MDM](https://github.com/GUMMIIII/TAKSERVER_MDM)**.
+```bash
+python3 -m unittest discover -s tests
+```
 
-TAKOTA plugs straight into the TAKServer set up there. The host path differs because TAKSERVER_MDM bind-mounts `/opt/tak/` from the host, but the ATAK update URL works the same way as for a vanilla TAKServer:
-
-| Setup | Drop generated files into | ATAK pulls from |
-|---|---|---|
-| Vanilla TAKServer | `/opt/tak/webcontent/update/` | `https://SERVER:8443/update` |
-| TAKSERVER_MDM | `/opt/komms-data/tak/webcontent/update/` | `https://tak.DOMAIN:8443/update` |
-
-**Always use port `:8443`** for the ATAK Update-Server URL — ATAK trusts only the TAKServer-internal `KOMMSca` CA, not Let's Encrypt. See the [TAKSERVER_MDM README](https://github.com/GUMMIIII/TAKSERVER_MDM#companion-atak-ota-updates) for the full background.
+The tests write their own small APKs in the binary formats of the Android build tools ([tests/apkbuilder.py](tests/apkbuilder.py)); no real plugin is part of this repository.
 
 ---
 

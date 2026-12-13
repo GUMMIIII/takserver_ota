@@ -15,7 +15,7 @@ body:
     id: version
     attributes:
       label: TAKOTA version / commit
-      description: Run `git -C <repo-dir> describe --tags --always`, or paste the release tag you downloaded.
+      description: Run `python3 takota.py --version` or `git -C <repo-dir> describe --tags --always`, or paste the release tag you downloaded.
       placeholder: "e.g. v0.1.0 or commit hash"
     validations:
       required: true
@@ -28,11 +28,11 @@ body:
       options:
         - install_windows.ps1 (Windows installer)
         - setup.sh (Linux installer)
-        - takota_gui.py (GUI itself)
+        - takota.py (command line)
+        - takota_gui.py (the window)
         - build_exe.bat (PyInstaller build)
-        - aapt detection / auto-install
         - product.inf / product.infz generation
-        - APK metadata extraction
+        - Reading an APK (label, icon, description, version)
         - ATAK / TAKServer integration
         - Documentation (README / EN / DEU)
         - Other
@@ -52,9 +52,9 @@ body:
     attributes:
       label: Steps to reproduce
       placeholder: |
-        1. Launched takota_gui.py on Windows 11
-        2. Selected APK folder containing 5 plugins
-        3. Clicked Run, got error...
+        1. Ran: python3 takota.py build --out update plugins.zip
+        2. Got: takota: ...
+        (the output of "python3 takota.py list plugins.zip" helps a lot)
     validations:
       required: true
 
@@ -68,8 +68,8 @@ body:
   - type: input
     id: os
     attributes:
-      label: OS / Python / aapt versions
-      placeholder: "e.g. Windows 11 23H2 · Python 3.12 · aapt 33.0.2"
+      label: OS / Python versions
+      placeholder: "e.g. Debian 13 · Python 3.13"
 
   - type: input
     id: tak-versions

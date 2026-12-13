@@ -1,266 +1,222 @@
-# TAKOTA – civTAK OTA Bundle Generator (Deutsch)
+# TAKOTA – ATAK-Update-Verzeichnis für den eigenen TAK Server (Deutsch)
 
-Erstellt `product.inf` und `product.infz` aus ATAK-Plugin-APKs und stellt diese auf deinem civTAK-Server bereit, damit Clients automatisch Over-the-Air (OTA) Plugin-Updates erhalten.
+TAKOTA macht aus einem Stapel ATAK-Plugins (APK-Dateien) den Ordner, den ein TAK Server
+seinen Geräten anbietet: die APKs, ihre Symbole und die Verzeichnisdateien `product.inf`
+und `product.infz`. ATAK zeigt die Plugins dann unter *TAK-Paketverwaltung* und
+installiert oder aktualisiert sie über das Netz.
 
-> Zuletzt getestet: Mai 2026 · TAKServer 5.x · ATAK 5.x
-
----
-
-## Inhaltsverzeichnis
-
-1. [Übersicht](#1-übersicht)
-2. [Voraussetzungen](#2-voraussetzungen)
-3. [Installation & Einrichtung](#3-installation--einrichtung)
-   - [Windows](#option-a-windows)
-   - [Linux](#option-b-linux)
-   - [Optional: Standalone .exe bauen](#optional-standalone-exe-bauen-windows)
-4. [Die GUI benutzen](#4-die-gui-benutzen)
-5. [Was wird erzeugt](#5-was-wird-erzeugt)
-6. [Upload auf den civTAK-Server](#6-upload-auf-den-civtak-server)
-7. [ATAK-Clients konfigurieren](#7-atak-clients-konfigurieren)
-8. [Fehlerbehebung](#8-fehlerbehebung)
+Gebraucht wird Python 3.8 oder neuer, sonst nichts. Die APKs werden direkt gelesen; das
+Android-SDK und `aapt` sind nicht mehr nötig (bis Version 0.1 waren sie es).
 
 ---
 
-## 1. Übersicht
+## Inhalt
 
-TAKOTA ist ein grafisches Werkzeug, das:
-
-- Einen Ordner mit ATAK-Plugin-`.apk`-Dateien durchsucht
-- Metadaten (Paketname, Version, Icon, Beschreibung) mit dem Android-Tool `aapt` extrahiert
-- Ein `product.inf`-Manifest (CSV-Format) erstellt und dieses zusammen mit den extrahierten Icons in `product.infz` (ZIP-Archiv) bündelt
-- Die erzeugten Dateien können direkt auf den civTAK-Server hochgeladen werden, damit ATAK-Clients Plugins automatisch entdecken und installieren können
-
----
-
-## 2. Voraussetzungen
-
-| Voraussetzung | Details |
-|---------------|---------|
-| **Python 3.10+** | [python.org](https://www.python.org/downloads/) — unter Windows „Add Python to PATH" aktivieren |
-| **aapt** | Android Asset Packaging Tool. Im Android-SDK enthalten. Die Setup-Skripte versuchen, es automatisch zu installieren. |
-| **civTAK-Server** | Laufender TAKServer mit zugänglichem Pfad `/opt/tak/webcontent/update/` |
-| **Plugin-APKs** | Plugins von [tak.gov](https://tak.gov) herunterladen |
-
-> **tkinter** (GUI-Bibliothek) ist unter Windows im Standard-Python enthalten. Unter Linux wird ggf. das Paket `python3-tk` benötigt — das `setup.sh`-Skript kümmert sich darum automatisch.
+1. [Auf dem Server: ein Befehl](#1-auf-dem-server-ein-befehl)
+2. [Am Arbeitsplatz: das Fenster](#2-am-arbeitsplatz-das-fenster)
+3. [Was als Quelle geht](#3-was-als-quelle-geht)
+4. [Was geschrieben wird](#4-was-geschrieben-wird)
+5. [Auf den TAK Server bringen](#5-auf-den-tak-server-bringen)
+6. [ATAK darauf zeigen lassen](#6-atak-darauf-zeigen-lassen)
+7. [Fehlerbehebung](#7-fehlerbehebung)
 
 ---
 
-## 3. Installation & Einrichtung
+## 1. Auf dem Server: ein Befehl
 
-### Option A: Windows
+`takota.py` (die eine Datei genügt) und das Archiv mit den Plugins auf den Server kopieren.
 
-1. Dieses Repository herunterladen oder klonen.
-2. **PowerShell** im Repository-Ordner öffnen.
-3. Das Setup-Skript ausführen:
+```bash
+python3 takota.py build --out /opt/tak/webcontent/update ATAK-CIV_5.9.0_loadout.zip
+sudo chown -R tak:tak /opt/tak/webcontent/update
+```
+
+`--out` nennt den Ordner, den der Server anbietet. Er wird als Ganzes ersetzt –
+vollständig oder, wenn etwas schiefgeht, gar nicht; ATAK sieht nie ein halb
+geschriebenes Verzeichnis. Zum Bisherigen hinzufügen, statt es zu ersetzen:
+
+```bash
+python3 takota.py build --keep --out /opt/tak/webcontent/update neues-plugin.apk
+```
+
+ATAK unterscheidet Programme am Paketnamen, deshalb wird jedes Paket einmal angeboten:
+Von mehreren Dateien mit demselben Paketnamen gewinnt die mit dem höchsten Versionscode.
+Das gilt auch zwischen dem, was schon da ist, und dem, was dazukommt – und zwischen zwei
+Varianten eines Programms mit gleichem Paketnamen (tak.gov liefert das UAS Tool in zwei
+solchen Varianten). Der Lauf nennt jede weggelassene Datei und wogegen sie verloren hat;
+soll die andere angeboten werden, nimmt man die unerwünschte Datei aus der Quelle.
+
+In ein Archiv hineinsehen, ohne etwas zu schreiben:
+
+```bash
+python3 takota.py list ATAK-CIV_5.9.0_loadout.zip
+```
+
+| Option | Bedeutung |
+|--------|-----------|
+| `--out ORDNER` | Ordner, der zum Verzeichnis wird (als Ganzes ersetzt) |
+| `--keep` | mit `--out`: die schon angebotenen APKs behalten |
+| `--summary DATEI` | was getan wurde, als JSON (`-` = Standardausgabe, für Skripte) |
+| `--quiet` | nur Fehler ausgeben |
+
+Der Rückgabewert ist 0 bei Erfolg und 1, wenn nichts angeboten werden konnte; der Grund
+steht in einer Zeile auf der Fehlerausgabe.
+
+---
+
+## 2. Am Arbeitsplatz: das Fenster
+
+**Windows** – in der PowerShell, im Ordner des Repositorys:
 
 ```powershell
 .\install_windows.ps1
 ```
 
-Das Skript erledigt automatisch:
-- Prüfung auf **Python 3** — Installation via `winget` falls nicht vorhanden
-- Suche nach **aapt** in PATH, `ANDROID_HOME` und gängigen SDK-Pfaden
-- Installation von aapt via `sdkmanager` oder `winget` falls nicht gefunden
-- Start der TAKOTA-GUI
-
-> Wenn das Skript durch die Execution Policy blockiert wird:
-> ```powershell
-> Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
-> ```
-
-**Manuelle aapt-Installation (falls Auto-Install fehlschlägt):**
-
-Android Command Line Tools von [developer.android.com](https://developer.android.com/studio#command-tools) herunterladen, nach `C:\Android\cmdline-tools\latest` entpacken, dann ausführen:
-```cmd
-cd C:\Android\cmdline-tools\latest\bin
-sdkmanager.bat "build-tools;33.0.2"
-```
-`aapt.exe` befindet sich danach unter `C:\Android\build-tools\33.0.2\aapt.exe`.
-
----
-
-### Option B: Linux
-
-1. Dieses Repository herunterladen oder klonen.
-2. Ein Terminal im Repository-Ordner öffnen.
-3. Das Setup-Skript ausführen:
+**Linux**
 
 ```bash
 bash setup.sh
 ```
 
-Das Skript erledigt automatisch:
-- Prüfung auf **Python 3** — Installation falls nicht vorhanden
-- Prüfung auf **tkinter** (`python3-tk`) — Installation falls nicht vorhanden
-- Suche nach **aapt** in PATH, `ANDROID_HOME` und gängigen SDK-Pfaden
-- Automatische Installation via `apt-get` / `dnf` / `pacman` / `zypper`
-- Start der TAKOTA-GUI
-
-**Headless-/Server-Modus** (kein Display vorhanden):
+**Überall mit Python und tkinter**
 
 ```bash
-TAKOTA_APK_DIR=/opt/tak/webcontent/update bash setup.sh --headless
+python3 takota_gui.py
 ```
 
-**Manuelle aapt-Installation (Ubuntu/Debian):**
-```bash
-sudo apt-get install aapt
-```
+Beide Skripte prüfen nur, ob Python (unter Linux auch tkinter) vorhanden ist,
+installieren es sonst und öffnen das Fenster. Im Fenster: einen Ordner mit APKs oder
+ein Zip-Archiv wählen, den Ausgabeordner wählen, **Run** drücken. Bei einem Ordner mit
+APKs und leerem Ausgabeordner entsteht das Verzeichnis in diesem Ordner.
 
-**Manuelle aapt-Installation (Fedora):**
-```bash
-sudo dnf install android-tools
-```
+Verweigert die PowerShell das Skript: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
+
+`build_exe.bat` baut mit PyInstaller eine einzelne `dist\TAKOTA.exe` für Rechner ohne
+Python.
 
 ---
 
-### Optional: Standalone .exe bauen (Windows)
+## 3. Was als Quelle geht
 
-Um TAKOTA als einzelne ausführbare Datei bereitzustellen, die auf dem Zielrechner kein installiertes Python benötigt:
+Beliebig gemischt:
 
-```batch
-build_exe.bat
-```
+- einzelne `.apk`-Dateien,
+- Ordner (mit ihren Unterordnern),
+- Zip-Archive, auch Zip-Archive in Zip-Archiven – zum Beispiel der Plugin-Download von
+  [tak.gov](https://tak.gov), so wie er kommt.
 
-Dieses Skript installiert **PyInstaller** und erzeugt `dist\TAKOTA.exe`. Die `.exe` kann auf beliebige Windows-Rechner kopiert werden — Python ist dort nicht erforderlich. `aapt.exe` muss auf dem Zielrechner jedoch weiterhin vorhanden sein.
+Dateien, die kein APK sind, werden übersprungen und am Ende genannt. Was macOS in
+Archive legt (`__MACOSX`, `._name`), wird ignoriert.
 
----
-
-## 4. Die GUI benutzen
-
-Nach dem Start (`python takota_gui.py`, `setup.sh` oder `install_windows.ps1`):
-
-### Schritt für Schritt
-
-**1. APK-Ordner wählen**
-Auf **Browse…** neben „APK Folder" klicken und den Ordner mit den Plugin-`.apk`-Dateien auswählen.
-Alle `.apk`-Dateien in diesem Ordner werden verarbeitet.
-
-**2. aapt-Pfad**
-Das Tool sucht beim Start automatisch nach `aapt`. Wenn gefunden, wird der Pfad eingetragen.
-- Falls nicht gefunden: **Auto-Detect** klicken — das Tool startet eine erneute Suche inkl. Installationsversuch.
-- Alternativ über **Browse…** `aapt` / `aapt.exe` manuell auswählen.
-
-**3. Ausführen**
-Auf **▶ Run** klicken. Im Log-Bereich wird der Fortschritt für jede APK angezeigt:
-- Metadaten extrahiert (Paketname, Version, SDK-Anforderungen)
-- Icon extrahiert und als `.png` gespeichert
-- SHA-256-Prüfsumme berechnet
-- Eintrag in `product.inf` geschrieben
-
-Nach Abschluss befinden sich `product.inf` und `product.infz` im APK-Ordner.
-
-**4. Ordner öffnen**
-Mit **Open Folder** lässt sich der Ausgabe-Ordner direkt im Dateimanager öffnen.
+Ein APK gilt als **Plugin**, wenn es die ATAK-Version nennt, für die es gebaut ist
+(Angabe `plugin-api`), sonst als **App**. Apps sind ATAK selbst – die Geräte können es so
+von derselben Stelle aktualisieren – und die Begleit-Apps, die manche Plugins mitbringen.
 
 ---
 
-## 5. Was wird erzeugt
-
-Nach einem erfolgreichen Durchlauf enthält der APK-Ordner:
+## 4. Was geschrieben wird
 
 ```
-product.inf       ← CSV-Manifest (eine Zeile pro Plugin)
-product.infz      ← ZIP-Archiv: product.inf + alle extrahierten Icons (.png)
-*.apk             ← Plugin-APKs (unverändert)
-*.png             ← extrahierte Plugin-Icons
+product.inf       Verzeichnis als Text, eine Zeile je APK
+product.infz      Zip-Archiv: product.inf und die Symbole – das holt ATAK ab
+<name>.apk        die APKs
+<name>.png        ihre Symbole
 ```
 
-### Format von product.inf
+Dateinamen werden auf Buchstaben, Ziffern, `.`, `_` und `-` gekürzt, weil ATAK sie
+unverändert in eine Adresse einsetzt.
+
+Eine Zeile von `product.inf`:
 
 ```
-#platform, type, Paketname, Label, Version, Revision Code,
- APK-Pfad, Icon-Pfad, Beschreibung, SHA256, Min-SDK, TAK-Prereq, Größe
-Android,plugin,com.example.plugin,Mein Plugin,1.2.3,42,
- my_plugin.apk,my_plugin.png,Kurzbeschreibung,...,21,,123456
+Plattform,Art,Paketname,Name,Version,Versionscode,APK-Datei,Symbol-Datei,Beschreibung,SHA-256,Mindest-SDK,TAK-Voraussetzung,Größe
+Android,plugin,com.example.plugin,Mein Plugin,1.2.3 (abc),42,mein_plugin.apk,mein_plugin.png,Kurzbeschreibung,3f5a…,24,com.atakmap.app@5.9.0.CIV,123456
 ```
 
-Der TAKServer liest `product.infz` ein, um daraus den Plugin-Katalog zu erstellen, den ATAK-Clients herunterladen.
+Die Werte stammen aus dem APK selbst: Paketname, Version und Mindest-SDK aus dem
+Manifest, Name und Symbol aus den Ressourcen, die Beschreibung aus der Angabe
+`app_desc` und die ATAK-Version, für die das Plugin gebaut ist, aus der Angabe
+`plugin-api`. ATAK lädt nur Plugins, die für die eigene Version gebaut sind; ein
+Verzeichnis für ATAK 5.9.0 nützt einem ATAK 5.8 nichts.
 
 ---
 
-## 6. Upload auf den civTAK-Server
+## 5. Auf den TAK Server bringen
 
-Den gesamten Inhalt des APK-Ordners in das Update-Verzeichnis des TAKServers kopieren. Welcher Pfad gilt hängt davon ab, welches Setup du fährst.
+Ein TAK Server liefert aus, was in `webcontent/` unter seinem Installationsordner liegt.
+Das Verzeichnis gehört nach `webcontent/update`:
 
-### Variante A — Standard-TAKServer (Vanilla-Install)
+| Installation | Ordner auf dem Host | ATAK holt von |
+|---|---|---|
+| Pakete (rpm/deb) | `/opt/tak/webcontent/update/` | `https://SERVER:8443/update` |
+| Docker | der Host-Ordner, der nach `/opt/tak/webcontent/` eingehängt ist (sonst einen einhängen), darin `update` | `https://SERVER:8443/update` |
+
+Woanders gebaut, den *Inhalt* des Ausgabeordners dorthin kopieren:
 
 ```bash
-scp /pfad/zum/apk/ordner/* tak@DEINE_SERVER_IP:/opt/tak/webcontent/update/
+scp -r update/* tak@SERVER:/opt/tak/webcontent/update/
+ssh tak@SERVER 'chmod -R a+rX /opt/tak/webcontent/update'
 ```
 
-Oder per WinSCP / SFTP: nach `/opt/tak/webcontent/update/` navigieren und alle Dateien hochladen.
+Die Dateien müssen für den Nutzer lesbar sein, unter dem der TAK Server läuft (`tak`;
+in den Docker-Images von tak.gov die Nutzernummer 1001).
 
-**Berechtigungen auf dem Server setzen:**
-```bash
-sudo chown -R tak:tak /opt/tak/webcontent/update
-sudo chmod -R 755 /opt/tak/webcontent/update
-```
-
-**Prüfen:** URL `https://DEINE_SERVER_IP:DEIN_PORT/update/product.infz` im Browser aufrufen — eine ZIP-Datei sollte heruntergeladen werden.
-
-### Variante B — [TAKSERVER_MDM](https://github.com/GUMMIIII/TAKSERVER_MDM) (Companion-Deployment)
-
-TAKSERVER_MDM mountet `/opt/tak/` aus einem Host-Verzeichnis (Bind-Mount), daher unterscheidet sich der Host-Pfad. Der Container-Pfad bleibt gleich.
+**Prüfen:** `https://SERVER:8443/update/product.infz` muss eine Zip-Datei liefern.
+Port 8443 verlangt ein Client-Zertifikat, also einen Browser nehmen, der eines hat,
+oder auf dem Server:
 
 ```bash
-scp /pfad/zum/apk/ordner/* root@DEINE_SERVER_IP:/opt/komms-data/tak/webcontent/update/
+curl -k --cert-type P12 --cert /opt/tak/certs/files/admin.p12:KENNWORT -o /dev/null -w '%{http_code}\n' https://localhost:8443/update/product.infz
 ```
 
-**Berechtigungen:** Der TAKSERVER_MDM-Container läuft als `root`, daher ist kein `chown` nötig — hochgeladene Dateien sind für den TAKServer-Prozess sofort lesbar.
-
-**Prüfen:** URL `https://tak.DEINE_DOMAIN:8443/update/product.infz` im Browser aufrufen — eine ZIP-Datei sollte heruntergeladen werden (Browser warnt vor dem selbstsignierten Zertifikat — das ist erwartet, siehe unten).
-
-**ATAK Update-Server-URL** (einmal pro ATAK-Client konfigurieren):
-```
-https://tak.DEINE_DOMAIN:8443/update
-```
-
-⚠️ **Port `:8443` benutzen, NICHT `:443`.** ATAK hat einen eigenen internen Trust-Store, der nur das `KOMMSca`-CA enthält (das TAKServer-eigene Self-Signed-CA, das in `user.p12` / `truststore-tak.p12` integriert ist). TAKSERVER_MDM's nginx auf Port `443` liefert ein Let's-Encrypt-Zertifikat aus, dem ATAK **nicht** vertraut — Verbindungen über nginx scheitern mit „socket is closed" beim TLS-Handshake. Port `8443` geht direkt zu TAKServer mit dessen KOMMSca-signiertem Zertifikat, dem jeder ATAK-Client out-of-the-box vertraut.
-
-Der `/update/`-Pfad ist über `https://tak.DEINE_DOMAIN/` (Port 443, via nginx) ebenfalls Authelia-bypassed und für `curl`/Browser-Tests erreichbar — ATAK selbst muss aber zwingend `:8443` verwenden.
+Der Server liest diese Dateien von der Platte; nach dem Austauschen sollte deshalb kein
+Neustart nötig sein. Antwortet die Prüfung nach dem allerersten Kopieren noch mit 404,
+den TAK Server einmal neu starten.
 
 ---
 
-## 7. ATAK-Clients konfigurieren
+## 6. ATAK darauf zeigen lassen
 
-Jeder ATAK-Client muss einmalig auf die Update-URL des Servers zeigen. Danach erfolgen Plugin-Updates automatisch.
+Einmal je Gerät:
 
-1. **ATAK** auf dem Android-Gerät öffnen.
-2. Menü-Icon antippen → **Settings** (Einstellungen).
-3. **TAK Package Management** aufrufen (je nach ATAK-Version unter „Tool Preferences").
-4. **Drei-Punkte-Menü** (⋮) antippen → **Edit**.
-5. **Update Server** aktivieren.
-6. Die URL eingeben:
-   ```
-   https://DEINE_SERVER_IP:DEIN_PORT/update
-   ```
-7. **Update** (🔄) antippen.
+1. ATAK → **Einstellungen** → **Werkzeugeinstellungen** → **TAK-Paketverwaltung**.
+2. Menü **⋮** → **Bearbeiten**.
+3. **Update-Server** einschalten und als **Update-Server-URL** `https://SERVER:8443/update`
+   eintragen.
+4. **Synchronisieren** (🔄) antippen.
 
-ATAK lädt nun `product.infz` herunter, wertet das Manifest aus und zeigt alle verfügbaren Plugins an. Nutzer können Plugins direkt aus ATAK heraus installieren oder aktualisieren — ohne manuelles Sideloading.
+So heißen die Einträge in ATAK 5.9 auf Deutsch (englisch: *Tool Preferences* → *TAK
+Package Mgmt* → *Edit* → *Update Server* → *Sync*); ältere Versionen benennen sie etwas
+anders.
 
-> **Port:** TAKServer verwendet standardmäßig Port `8443` für HTTPS. Bei Unsicherheit die TAKServer-Konfiguration prüfen.
+ATAK zeigt, was der Server anbietet; Plugins werden von dort installiert und
+aktualisiert.
 
-> **Zertifikat:** ATAK muss dem Zertifikat des TAKServers vertrauen. Falls SSL-Fehler auftreten, das CA-Zertifikat des Servers in ATAK importieren.
+**Port 8443 des TAK Servers selbst verwenden**, mit demselben Namen oder derselben
+Adresse, die das Gerät für seine TAK-Verbindung nutzt. ATAK nimmt dann die Zertifikate
+dieser Verbindung. Ein vorgeschalteter Proxy mit öffentlichem Zertifikat funktioniert
+nicht: ATAK vertraut hier keinen öffentlichen Zertifizierungsstellen.
 
----
+Die Adresse lässt sich auch mit dem Datenpaket ausgeben, das die Verbindung einrichtet –
+zwei Einträge in dessen `.pref`-Datei:
 
-## 8. Fehlerbehebung
-
-| Problem | Lösung |
-|---------|--------|
-| `aapt not found` | In der GUI auf **Auto-Detect** klicken oder manuell installieren (siehe Abschnitt 3) |
-| `No APK files found` | Sicherstellen, dass der gewählte Ordner `.apk`-Dateien enthält |
-| Icon fehlt bei einem Plugin | Manche APKs deklarieren kein `application-icon-160` — das Plugin funktioniert trotzdem |
-| `product.infz` wird vom TAKServer nicht ausgeliefert | Dateieigentümer prüfen (`chown -R tak:tak`) und Berechtigungen setzen (`chmod -R 755`) |
-| ATAK zeigt SSL-Fehler | TAKServer-CA-Zertifikat in ATAK importieren (Einstellungen → Server-Verbindungen verwalten) |
-| ATAK zeigt keine Plugins | Prüfen ob die Update-URL auf `/update` endet (nicht auf `/update/product.infz`) |
-| PowerShell Execution Policy Fehler | `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` ausführen |
-| tkinter fehlt unter Linux | `sudo apt-get install python3-tk` ausführen |
+```xml
+<preference version="1" name="com.atakmap.app_preferences">
+  <entry key="appMgmtEnableUpdateServer" class="class java.lang.Boolean">true</entry>
+  <entry key="atakUpdateServerUrl" class="class java.lang.String">https://SERVER:8443/update</entry>
+</preference>
+```
 
 ---
 
-## Credits
+## 7. Fehlerbehebung
 
-Basiert auf dem originalen [takserver_ota](https://github.com/GUMMIIII/takserver_ota)-Workflow.
+| Problem | Was tun |
+|---------|---------|
+| `no usable APK found` | Die Quellen enthalten kein lesbares APK. `takota.py list …` zeigt, was gefunden und warum etwas übersprungen wurde. |
+| Ein Plugin hat kein Symbol | Sein Symbol ist nur eine Vektorzeichnung; ATAK zeigt dann ein Standardsymbol. Das Plugin funktioniert. |
+| `product.infz` wird nicht ausgeliefert (404) | Falscher Ordner, oder der Nutzer des TAK Servers kann die Dateien nicht lesen (`chmod -R a+rX`). |
+| ATAK meldet einen SSL- oder Verbindungsfehler | Die Adresse muss Port 8443 und den Namen der TAK-Verbindung verwenden; siehe Abschnitt 6. |
+| ATAK zeigt keine Plugins | Die Adresse endet auf `/update`, nicht auf `/update/product.infz`. *Synchronisieren* (🔄) antippen. |
+| ATAK lädt ein Plugin nicht | Es ist für eine andere ATAK-Version gebaut (Spalte *For* von `takota.py list`). |
+| tkinter fehlt unter Linux | `sudo apt-get install python3-tk`, oder `takota.py` ohne Fenster verwenden. |

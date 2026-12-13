@@ -13,13 +13,8 @@ echo   ============================================
 echo.
 
 :: Locate Python
-set PY=
-for %%C in (python python3 py) do (
-    if "!PY!"=="" (
-        where %%C >nul 2>&1 && set PY=%%C
-    )
-)
 setlocal EnableDelayedExpansion
+set PY=
 for %%C in (python python3 py) do (
     if "!PY!"=="" (
         where %%C >nul 2>&1 && set PY=%%C
@@ -51,7 +46,6 @@ echo   Building TAKOTA.exe ...
     --onefile ^
     --windowed ^
     --name "TAKOTA" ^
-    --add-data "." ^
     takota_gui.py
 
 echo.
@@ -59,7 +53,6 @@ if exist "dist\TAKOTA.exe" (
     echo   [SUCCESS] Built: dist\TAKOTA.exe
     echo.
     echo   You can now distribute dist\TAKOTA.exe — no Python needed on target machine.
-    echo   Note: aapt.exe must still be present on the target system.
 ) else (
     echo   [FAILED] dist\TAKOTA.exe not found. Check errors above.
 )

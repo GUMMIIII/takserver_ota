@@ -8,6 +8,46 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ## [Unreleased]
 
+### Added
+
+- **`takota.py`: the whole job as one file and one command**, for servers and scripts:
+  `python3 takota.py build --out /opt/tak/webcontent/update plugins.zip`. Sources can be
+  APK files, folders and zip archives (also zips inside zips), in any mix. `takota.py list`
+  shows what an archive contains without writing anything; `--summary` writes what was done
+  as JSON.
+- **No Android SDK, no `aapt`.** The APKs are read directly: binary `AndroidManifest.xml`
+  and `resources.arsc`. Label, icon and description are resolved from the resources; an
+  adaptive icon (XML) is followed to its picture. Python 3.8+ is the only requirement.
+- The output folder is replaced as a whole, completely or not at all (`--out`); `--keep`
+  adds to what is already offered. Of several files with one package name the one with
+  the highest version code is offered; the run names each file it left out and what it
+  lost to, also when two variants of a product share a package name.
+- Entries get the type they have: `plugin` for what names the ATAK version it is built for
+  (meta-data `plugin-api`), `app` for ATAK itself and for companion apps. So far everything
+  was listed as `plugin`.
+- Tests (`python3 -m unittest discover -s tests`) with a small writer for APKs in the binary
+  formats of the build tools, and a CI workflow.
+
+### Changed
+
+- The window (`takota_gui.py`) now sits on top of `takota.py`: source can be a folder or a
+  zip archive, the output folder is free to choose, the `aapt` fields are gone.
+- `setup.sh` and `install_windows.ps1` only make sure Python (and tkinter) is there.
+- File names in the repository are reduced to letters, digits, `.`, `_` and `-`: ATAK puts
+  them into a URL unchanged, a blank in a name broke the download.
+- Commas and line breaks are removed from label and description as well (so far from the
+  description only); a comma in a label shifted every following column of `product.inf`.
+- Documentation rewritten around the command; the sections about the former companion
+  repository are gone (it is no longer public).
+
+### Fixed
+
+- `setup.sh --headless` never worked: it called `takota_gui.py` with options that program
+  did not know, and the program needed a display to start at all. It now hands its
+  arguments to `takota.py`.
+- An APK whose launcher icon is an adaptive icon got an XML file under the name `.png`.
+- A damaged APK in the folder stopped the whole run; it is now skipped and named.
+
 ### Planned
 
 - Tracking ideas? Open a [feature request](https://github.com/GUMMIIII/takserver_ota/issues/new?template=feature_request.yml).

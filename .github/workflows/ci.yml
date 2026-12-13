@@ -1,0 +1,30 @@
+# Runs on every push and pull request: the tests on the oldest and the newest supported
+# Python, and a syntax check of the shell script. Locally:  python3 -m unittest discover -s tests
+name: Tests
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.8", "3.14"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Tests
+        run: python -W error -m unittest discover -s tests -v
+      - name: Command line
+        run: python takota.py --version && python takota.py build --help >/dev/null
+      - name: Shell script
+        run: bash -n setup.sh && shellcheck -S warning setup.sh

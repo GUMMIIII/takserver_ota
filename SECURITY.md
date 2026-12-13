@@ -14,10 +14,10 @@ If GitHub advisories are not an option for you, open a regular issue titled `Sec
 
 ## What to include in a report
 
-- Affected component (e.g. `takota_gui.py`, `install_windows.ps1`, `setup.sh`, `build_exe.bat`)
+- Affected component (e.g. `takota.py`, `takota_gui.py`, `install_windows.ps1`, `setup.sh`, `build_exe.bat`)
 - Affected version / commit hash
 - Steps to reproduce — or a minimal proof-of-concept
-- Impact: what an attacker could do with this (e.g. code execution on the host running TAKOTA, malicious APK content reaching ATAK clients via a tampered `product.infz`)
+- Impact: what an attacker could do with this (e.g. a crafted archive or APK that makes TAKOTA write outside its output folder or run code on the host, malicious APK content reaching ATAK clients via a tampered `product.infz`)
 - Suggested fix, if you have one
 
 ## What to expect
@@ -32,10 +32,10 @@ I'll credit you in the changelog and release notes unless you ask me not to. Onc
 
 ## Scope
 
-This policy covers the code in this repository — the TAKOTA GUI, setup scripts, and the Windows installer. Vulnerabilities in upstream components (Python, tkinter, aapt / Android SDK, TAKServer itself) should be reported to those projects directly.
+This policy covers the code in this repository — `takota.py`, the window, the setup scripts and the Windows installer. TAKOTA unpacks archives and reads APKs that come from elsewhere, often as root on a server; a file that makes it misbehave is in scope. Vulnerabilities in upstream components (Python, tkinter, TAK Server itself) should be reported to those projects directly.
 
 ## Out of scope
 
-- Self-inflicted misconfigurations (running TAKOTA on a machine where untrusted users can drop APKs into the input folder, etc.)
+- What the APKs themselves do on the devices: TAKOTA lists and offers them, it does not vet them. Only offer plugins from a source you trust.
 - Issues that require an attacker to already have local execution on the machine running TAKOTA
 - Generic Python supply-chain concerns covered by Dependabot
