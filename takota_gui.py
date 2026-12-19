@@ -2,11 +2,13 @@
 """TAKOTA – window for takota.py (Windows, Linux, macOS).
 
 Pick a folder with APKs or a zip archive, pick where the update repository goes, press Run.
+"Remove…" takes single products off the repository in the output folder again.
 All the work is done by takota.py next to this file; for servers and scripts use that
 directly:  python3 takota.py build --help
 """
 import os
 import platform
+import queue
 import subprocess
 import sys
 import threading
@@ -19,6 +21,68 @@ DARK_BG, HEADER_BG, BTN_BG, BTN_FG = "#1a1a2e", "#16213e", "#0f3460", "#e0e0e0"
 LOG_BG, LOG_FG, GREEN, RED, CYAN, YELLOW = "#0d0d1a", "#d4d4d4", "#4caf50", "#ef5350", "#4fc3f7", "#ffb300"
 
 
+def read_index(folder):
+    """What the repository in folder offers, from its product.inf: [{package, label, version, file, icon}].
+    [] if there is no index."""
+    try:
+        with open(os.path.join(folder, "product.inf"), encoding="utf-8") as f:
+            lines = f.read().splitlines()
+    except OSError:
+        return []
+    out = []
+    for line in lines:
+        cols = line.split(",")
+        if line.startswith("#") or len(cols) < 8 or not cols[2]:
+            continue
+        out.append({"package": cols[2], "label": cols[3] or cols[2], "version": cols[4], "file": cols[6], "icon": cols[7]})
+    return out
+
+
+def other_files(folder, products):
+    """Files in folder that are not part of the repository: they do not survive a removal (the folder is replaced)."""
+    own = {"product.inf", "product.infz"} | {p["file"] for p in products} | {p["icon"] for p in products if p["icon"]}
+    return sorted(f for f in os.listdir(folder) if f not in own)
+
+
+class RemoveDialog(tk.Toplevel):
+    """Pick the products to take off; self.chosen = their package names (None = cancelled)."""
+
+    def __init__(self, parent, products):
+        super().__init__(parent)
+        self.title("Remove from the repository")
+        self.configure(bg=DARK_BG)
+        self.transient(parent)
+        self.chosen, self.products = None, products
+        ttk.Label(self, text="Select what ATAK should no longer be offered (Ctrl/Shift for several):",
+                  padding=(12, 10, 12, 4)).pack(anchor=tk.W)
+        frame = ttk.Frame(self, padding=(12, 0))
+        frame.pack(fill=tk.BOTH, expand=True)
+        self.list = tk.Listbox(frame, selectmode=tk.EXTENDED, height=min(16, max(4, len(products))), width=80,
+                               bg=LOG_BG, fg=LOG_FG, selectbackground=BTN_BG, selectforeground="#ffffff",
+                               font=("Consolas", 9), activestyle="none", exportselection=False)
+        bar = ttk.Scrollbar(frame, orient=tk.VERTICAL, command=self.list.yview)
+        self.list.config(yscrollcommand=bar.set)
+        self.list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        bar.pack(side=tk.RIGHT, fill=tk.Y)
+        for p in products:
+            self.list.insert(tk.END, "%s  %s  (%s)" % (p["label"], p["version"], p["package"]))
+        buttons = ttk.Frame(self, padding=12)
+        buttons.pack(fill=tk.X)
+        ttk.Button(buttons, text="Cancel", command=self.destroy).pack(side=tk.RIGHT)
+        ttk.Button(buttons, text="Remove selected", command=self._ok).pack(side=tk.RIGHT, padx=(0, 8))
+        self.bind("<Escape>", lambda _e: self.destroy())
+        self.grab_set()
+        self.list.focus_set()
+
+    def _ok(self):
+        picked = [self.products[i]["package"] for i in self.list.curselection()]
+        if not picked:
+            messagebox.showinfo("Nothing selected", "Select at least one product.", parent=self)
+            return
+        self.chosen = picked
+        self.destroy()
+
+
 class TakotaApp(tk.Tk):
     def __init__(self):
         super().__init__()
@@ -28,8 +92,10 @@ class TakotaApp(tk.Tk):
         self.source_var, self.out_var = tk.StringVar(), tk.StringVar()
         self.keep_var = tk.BooleanVar(value=False)
         self._running = False
+        self._inbox = queue.Queue()        # the worker thread never touches a widget: it posts here
         self._styles()
         self._build()
+        self._pump()
 
     def _styles(self):
         s = ttk.Style(self)
@@ -81,19 +147,37 @@ class TakotaApp(tk.Tk):
         bar.pack(fill=tk.X, padx=16, pady=(0, 10))
         self.run_btn = ttk.Button(bar, text="▶  Run", command=self._run, width=12)
         self.run_btn.pack(side=tk.LEFT)
+        self.remove_btn = ttk.Button(bar, text="Remove…", command=self._remove)
+        self.remove_btn.pack(side=tk.LEFT, padx=(8, 0))
         ttk.Button(bar, text="Clear log", command=self._clear).pack(side=tk.LEFT, padx=(8, 0))
         ttk.Button(bar, text="Open output folder", command=self._open).pack(side=tk.RIGHT)
         self.status = tk.StringVar(value="%s %s  |  Python %s" % (platform.system(), platform.machine(), sys.version.split()[0]))
         tk.Label(self, textvariable=self.status, anchor=tk.W, bg=LOG_BG, fg="#506070", font=("Consolas", 8)).pack(fill=tk.X, side=tk.BOTTOM)
 
-    # The work runs in a second thread; everything that touches a widget goes through after().
+    # The work runs in a second thread. Tk must only be used from the main thread (on macOS a call
+    # from elsewhere crashes the program), so the worker posts lines and its end into a queue that
+    # the window empties every 50 ms.
     def _say(self, text, tag=""):
-        def put():
-            self.log.config(state=tk.NORMAL)
-            self.log.insert(tk.END, text + "\n", tag)
-            self.log.see(tk.END)
-            self.log.config(state=tk.DISABLED)
-        self.after(0, put)
+        self._inbox.put((text, tag))
+
+    def _finish(self, result):
+        self._inbox.put((None, result))
+
+    def _pump(self):
+        try:
+            while True:
+                text, tag = self._inbox.get_nowait()
+                if text is None:                       # the worker is done; tag is the status line
+                    self._busy(False)
+                    self.status.set(tag)
+                    continue
+                self.log.config(state=tk.NORMAL)
+                self.log.insert(tk.END, text + "\n", tag)
+                self.log.see(tk.END)
+                self.log.config(state=tk.DISABLED)
+        except queue.Empty:
+            pass
+        self.after(50, self._pump)
 
     def _clear(self):
         self.log.config(state=tk.NORMAL)
@@ -134,8 +218,7 @@ class TakotaApp(tk.Tk):
                 "Replace folder", "Everything in\n%s\nis replaced by the new repository%s.\n\nContinue?"
                 % (out, " (APKs offered there are kept)" if self.keep_var.get() else "")):
             return
-        self._running = True
-        self.run_btn.config(state=tk.DISABLED, text="Running…")
+        self._busy(True, "Running…")
         self._clear()
         keep = self.keep_var.get()
 
@@ -150,12 +233,64 @@ class TakotaApp(tk.Tk):
             except (takota.ApkError, OSError) as e:
                 self._say("Failed: %s" % e, "err")
                 result = "Failed — see the log."
+            except Exception as e:                      # never leave the buttons switched off
+                self._say("Failed: %s: %s" % (type(e).__name__, e), "err")
+                result = "Failed — see the log."
 
-            def done():
-                self._running = False
-                self.run_btn.config(state=tk.NORMAL, text="▶  Run")
-                self.status.set(result)
-            self.after(0, done)
+            self._finish(result)
+
+        threading.Thread(target=work, daemon=True).start()
+
+    def _busy(self, busy, label=""):
+        self._running = busy
+        state = tk.DISABLED if busy else tk.NORMAL
+        self.run_btn.config(state=state, text=label or "▶  Run")
+        self.remove_btn.config(state=state)
+
+    def _remove(self):
+        """Take single products off the repository in the output folder (or the APK folder it was written into)."""
+        if self._running:
+            return
+        folder = self._target()
+        products = read_index(folder) if folder and os.path.isdir(folder) else []
+        if not products:
+            messagebox.showerror("No repository", "There is no repository (product.inf) in\n%s\n\n"
+                                 "Choose the output folder of a repository first." % (folder or "– no folder chosen –"))
+            return
+        dialog = RemoveDialog(self, products)
+        self.wait_window(dialog)
+        if not dialog.chosen:
+            return
+        names = [p["label"] for p in products if p["package"] in dialog.chosen]
+        extra = other_files(folder, products)
+        text = "Take %d product(s) off the repository in\n%s?\n\n%s" % (len(names), folder, "\n".join("• " + n for n in names))
+        if len(dialog.chosen) == len(products):
+            text += "\n\nNothing is left then: the folder is removed."
+        if extra:
+            text += ("\n\nThe folder is rebuilt with only the remaining products. These other files in it will be gone:\n"
+                     + ", ".join(extra[:8]) + (" …" if len(extra) > 8 else ""))
+        if not messagebox.askokcancel("Remove", text, icon=messagebox.WARNING):
+            return
+        self._busy(True, "Removing…")
+        self._clear()
+        chosen = dialog.chosen
+
+        def work():
+            try:
+                summary = takota.remove(folder, chosen, self._say)
+                if summary["out"]:
+                    self._say("Done: %d product(s) left in %s" % (len(summary["products"]), summary["out"]), "ok")
+                    result = "Removed — copy the folder's content to the server."
+                else:
+                    self._say("Done: nothing left, the folder %s is removed" % folder, "ok")
+                    result = "Removed — nothing is offered any more."
+            except (takota.ApkError, OSError) as e:
+                self._say("Failed: %s" % e, "err")
+                result = "Failed — nothing changed, see the log."
+            except Exception as e:                      # never leave the buttons switched off
+                self._say("Failed: %s: %s" % (type(e).__name__, e), "err")
+                result = "Failed — see the log."
+            self._finish(result)
 
         threading.Thread(target=work, daemon=True).start()
 

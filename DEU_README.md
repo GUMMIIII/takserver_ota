@@ -97,7 +97,9 @@ python3 takota_gui.py
 Beide Skripte prüfen nur, ob Python (unter Linux auch tkinter) vorhanden ist,
 installieren es sonst und öffnen das Fenster. Im Fenster: einen Ordner mit APKs oder
 ein Zip-Archiv wählen, den Ausgabeordner wählen, **Run** drücken. Bei einem Ordner mit
-APKs und leerem Ausgabeordner entsteht das Verzeichnis in diesem Ordner.
+APKs und leerem Ausgabeordner entsteht das Verzeichnis in diesem Ordner. **Remove…**
+zeigt, was das Verzeichnis im Ausgabeordner anbietet; ein oder mehrere Programme
+markieren, und sie werden wieder herausgenommen (wie `takota.py remove`).
 
 Verweigert die PowerShell das Skript: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 

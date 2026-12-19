@@ -96,7 +96,9 @@ python3 takota_gui.py
 Both scripts only check for Python (and tkinter on Linux), install it if it is missing
 and open the window. In the window: choose a folder with APKs or a zip archive, choose
 the output folder, press **Run**. With a folder of APKs and no output folder the
-repository is written into that folder.
+repository is written into that folder. **Remove…** lists what the repository in the
+output folder offers; select one or more products and they are taken off again (the
+same as `takota.py remove`).
 
 If PowerShell refuses to run the script: `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned`.
 

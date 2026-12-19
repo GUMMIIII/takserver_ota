@@ -24,7 +24,7 @@ import tempfile
 import zipfile
 import zlib
 
-__version__ = "0.3.0"
+__version__ = "0.3.1"
 
 HEADER = ("#platform (Android Windows or iOS), type (app or plugin), full package name, display/label, "
           "version, revision code (integer), relative path to APK file, relative path to icon file, "

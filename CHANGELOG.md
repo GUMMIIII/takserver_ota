@@ -14,6 +14,23 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [0.3.1] – 2026-12-19
+
+### Added
+
+- **Window: "Remove…"** lists what the repository in the output folder offers and takes the
+  selected products off again (the same as `takota.py remove`), with a confirmation that names
+  them and warns about other files in the folder.
+
+### Fixed
+
+- Window: the worker thread no longer calls Tk itself; log lines and the end of a run go
+  through a queue the window empties. Tk is not safe to use from another thread (a call from
+  there can fail with "main thread is not in main loop"), and an unexpected error no longer
+  leaves the buttons switched off.
+
+---
+
 ## [0.3.0] – 2026-12-19
 
 ### Added
