@@ -530,6 +530,42 @@ class InPlace(Base):
             self.build([self.apk("a.apk")], out=None)
 
 
+class Remove(Base):
+    def test_taking_one_package_off_keeps_the_rest(self):
+        self.build([self.apk("a.apk", package="com.example.a"), self.apk("b.apk", package="com.example.b"),
+                    self.apk("c.apk", package="com.example.c")])
+        with open(self.path("update", "b.apk"), "rb") as f:
+            b = f.read()
+        summary = takota.remove(self.path("update"), ["com.example.a", "com.example.c"], log=self.log.append)
+        self.assertEqual([p["package"] for p in summary["products"]], ["com.example.b"])
+        self.assertEqual(sorted(os.listdir(self.path("update"))), ["b.apk", "b.png", "product.inf", "product.infz"])
+        self.assertEqual([r[2] for r in self.rows()], ["com.example.b"])
+        with zipfile.ZipFile(self.path("update", "product.infz")) as z:
+            self.assertEqual(sorted(z.namelist()), ["b.png", "product.inf"])
+            self.assertNotIn(b"com.example.a", z.read("product.inf"))
+        with open(self.path("update", "b.apk"), "rb") as f:
+            self.assertEqual(f.read(), b)                       # the APK that stays is untouched
+        self.assertTrue(any(line.startswith("  removed: ") and "com.example.a" in line for line in self.log))
+
+    def test_unknown_package_changes_nothing(self):
+        self.build([self.apk("a.apk", package="com.example.a")])
+        before = sorted(os.listdir(self.path("update")))
+        with self.assertRaisesRegex(takota.ApkError, "not offered: com.example.x"):
+            takota.remove(self.path("update"), ["com.example.a", "com.example.x"], log=self.log.append)
+        self.assertEqual(sorted(os.listdir(self.path("update"))), before)
+        with self.assertRaises(takota.ApkError):
+            takota.remove(self.path("update"), [], log=self.log.append)
+        with self.assertRaises(takota.ApkError):
+            takota.remove(self.path("nothing"), ["com.example.a"], log=self.log.append)
+
+    def test_removing_the_last_removes_the_folder(self):
+        self.build([self.apk("a.apk", package="com.example.a")])
+        summary = takota.remove(self.path("update"), ["com.example.a"], log=self.log.append)
+        self.assertEqual((summary["products"], summary["out"]), ([], None))
+        self.assertFalse(os.path.exists(self.path("update")))
+        self.assertEqual(os.listdir(self.dir), ["a.apk"])        # no work folder left behind
+
+
 class CommandLine(Base):
     def run_cli(self, *argv):
         out, err = io.StringIO(), io.StringIO()
@@ -555,6 +591,19 @@ class CommandLine(Base):
             self.assertEqual(json.load(f)["products"][0]["file"], "a.apk")
         code, out, _ = self.run_cli("build", "--out", self.path("update"), "--summary", "-", apk)
         self.assertEqual(json.loads(out)["takota"], takota.__version__)
+
+    def test_remove(self):
+        self.run_cli("build", "--out", self.path("update"), self.apk("a.apk", package="com.example.a"),
+                     self.apk("b.apk", package="com.example.b"))
+        code, out, _ = self.run_cli("remove", "--out", self.path("update"), "--summary", "-", "com.example.a")
+        self.assertEqual(code, 0)
+        self.assertEqual([p["package"] for p in json.loads(out)["products"]], ["com.example.b"])
+        code, out, _ = self.run_cli("remove", "--out", self.path("update"), "com.example.b")
+        self.assertEqual(code, 0)
+        self.assertIn("Done: 0 product(s) in – nothing left, folder removed", out)
+        code, out, err = self.run_cli("remove", "--out", self.path("update"), "com.example.b")
+        self.assertEqual((code, out), (1, ""))
+        self.assertRegex(err, r"^takota: .*nothing is offered there\n$")
 
     def test_errors_are_one_line_and_exit_1(self):
         code, out, err = self.run_cli("build", "--out", self.path("update"), self.path("missing.zip"))

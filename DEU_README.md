@@ -46,6 +46,15 @@ Varianten eines Programms mit gleichem Paketnamen (tak.gov liefert das UAS Tool 
 solchen Varianten). Der Lauf nennt jede weggelassene Datei und wogegen sie verloren hat;
 soll die andere angeboten werden, nimmt man die unerwünschte Datei aus der Quelle.
 
+Einzelne Programme wieder herausnehmen, nach Paketnamen (zeigt `takota.py list` in der
+Spalte *Package*). Die übrigen APKs bleiben, wie sie sind, `product.inf` und `product.infz`
+werden neu geschrieben, der Ordner in einem Schritt getauscht; mit dem letzten verschwindet
+der Ordner:
+
+```bash
+python3 takota.py remove --out /opt/tak/webcontent/update com.example.plugin
+```
+
 In ein Archiv hineinsehen, ohne etwas zu schreiben:
 
 ```bash
@@ -56,6 +65,7 @@ python3 takota.py list ATAK-CIV_5.9.0_loadout.zip
 |--------|-----------|
 | `--out ORDNER` | Ordner, der zum Verzeichnis wird (als Ganzes ersetzt) |
 | `--keep` | mit `--out`: die schon angebotenen APKs behalten |
+| `remove PAKET …` | diese Pakete aus dem Verzeichnis in `--out` nehmen, den Rest behalten |
 | `--summary DATEI` | was getan wurde, als JSON (`-` = Standardausgabe, für Skripte) |
 | `--quiet` | nur Fehler ausgeben |
 

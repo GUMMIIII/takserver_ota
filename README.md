@@ -43,6 +43,11 @@ python3 takota.py build --out /opt/tak/webcontent/update ATAK-CIV_5.9.0_loadout.
 python3 takota.py list ATAK-CIV_5.9.0_loadout.zip
 ```
 
+**Take one plugin off again**
+```bash
+python3 takota.py remove --out /opt/tak/webcontent/update com.example.plugin
+```
+
 **With a window** — Windows: `.\install_windows.ps1` · Linux: `bash setup.sh` · anywhere: `python3 takota_gui.py`
 
 ATAK fetches the result from `https://SERVER:8443/update` (*Settings → Tool Preferences → TAK Package Mgmt → Update Server*). Use port 8443 of the TAK Server itself: ATAK relies on the certificates of its TAK connection and does not accept a public certificate from a reverse proxy in front.

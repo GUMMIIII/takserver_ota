@@ -7,6 +7,7 @@ resources.arsc), no Android SDK and no aapt.
     python3 takota.py build --out /opt/tak/webcontent/update ATAK-CIV_5.9.0_loadout.zip
     python3 takota.py build /folder/with/apks            # writes into that folder
     python3 takota.py list plugins.zip                   # only show what is inside
+    python3 takota.py remove --out /opt/tak/webcontent/update com.example.plugin   # take one off again
 
 Sources can be APK files, folders and zip archives (also zips inside zips), in any mix.
 """
@@ -23,7 +24,7 @@ import tempfile
 import zipfile
 import zlib
 
-__version__ = "0.2.0"
+__version__ = "0.3.0"
 
 HEADER = ("#platform (Android Windows or iOS), type (app or plugin), full package name, display/label, "
           "version, revision code (integer), relative path to APK file, relative path to icon file, "
@@ -1292,6 +1293,60 @@ def build(sources, out=None, keep=False, log=print):
         shutil.rmtree(work, ignore_errors=True)
 
 
+def remove(out, packages, log=print):
+    """Take the given packages off the repository in out; the other APKs stay as they are and
+    product.inf / product.infz are written anew. out is replaced as a whole (complete or not at all);
+    with nothing left it is removed. Returns the summary (see _summary; "out" is None when nothing is
+    left); raises ApkError if a package is not offered there."""
+    out = os.path.abspath(out)
+    want = set(packages)
+    if not want:
+        raise ApkError("which packages?")
+    if not os.path.isdir(out):
+        raise ApkError("%s: nothing is offered there" % out)
+    collector = Collector(None, log)
+    for f in sorted(os.listdir(out)):
+        if f.lower().endswith(".apk") and not _junk(f):
+            collector._apk(os.path.join(out, f), f, False)
+    products, dropped = _examine(collector, log)
+    missing = sorted(want - {p["package"] for p in products})
+    if missing:
+        raise ApkError("not offered: %s" % ", ".join(missing))
+    keep = [p for p in products if p["package"] not in want]
+    work = tempfile.mkdtemp(prefix=".takota-", dir=os.path.dirname(out))     # same file system: the swap is a rename
+    try:
+        stage = os.path.join(work, "out")
+        os.mkdir(stage)
+
+        def place(info):
+            name = os.path.basename(info["path"])
+            target = os.path.join(stage, name)
+            try:
+                os.link(info["path"], target)          # no second copy of large APKs on the disk
+            except OSError:
+                shutil.copyfile(info["path"], target)
+            os.chmod(target, 0o644)
+            return name
+
+        if keep:
+            _write_repo(stage, keep, log, place)
+        for p in products:
+            if p["package"] in want:
+                log("  removed: %s %s (%s)" % (_field(p["label"]) or p["shown"], _field(p["version"]), p["package"]))
+        os.chmod(stage, 0o755)
+        old = os.path.join(work, "old")
+        os.replace(out, old)
+        if keep:
+            try:
+                os.replace(stage, out)
+            except OSError:
+                os.replace(old, out)
+                raise
+        return _summary(keep, collector, dropped, out if keep else None)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+
+
 def _build_in_place(folder, log):
     collector = Collector(None, log)
     for f in sorted(os.listdir(folder)):
@@ -1337,6 +1392,11 @@ def main(argv=None):
     b.add_argument("--keep", action="store_true", help="with --out: keep what DIR already offers and add to it")
     b.add_argument("--summary", metavar="FILE", help="write what was done as JSON to FILE ('-' = standard output)")
     b.add_argument("--quiet", action="store_true")
+    rm = sub.add_parser("remove", help="take packages off the repository in --out, keep the rest")
+    rm.add_argument("packages", nargs="+", metavar="PACKAGE", help="package name, e.g. com.atakmap.android.example.plugin")
+    rm.add_argument("--out", metavar="DIR", required=True, help="folder the server offers")
+    rm.add_argument("--summary", metavar="FILE", help="write what is left as JSON to FILE ('-' = standard output)")
+    rm.add_argument("--quiet", action="store_true")
     ls = sub.add_parser("list", help="show what the sources contain, write nothing")
     ls.add_argument("sources", nargs="+", metavar="SOURCE")
     ls.add_argument("--json", action="store_true")
@@ -1364,7 +1424,11 @@ def main(argv=None):
                         print("%s: %s – %s" % (kind, e["file"], e["reason"]))
             return 0 if products else 1
         quiet = a.quiet or a.summary == "-"
-        summary = build(a.sources, a.out, a.keep, (lambda _m: None) if quiet else (lambda m: print(m, flush=True)))
+        log = (lambda _m: None) if quiet else (lambda m: print(m, flush=True))
+        if a.cmd == "remove":
+            summary = remove(a.out, a.packages, log)
+        else:
+            summary = build(a.sources, a.out, a.keep, log)
         if a.summary == "-":
             print(json.dumps(summary, indent=2, ensure_ascii=False))
         elif a.summary:
@@ -1374,7 +1438,7 @@ def main(argv=None):
             for kind in ("dropped", "skipped"):
                 for e in summary[kind]:
                     print("%s: %s – %s" % (kind, e["file"], e["reason"]))
-            print("Done: %d product(s) in %s" % (len(summary["products"]), summary["out"]))
+            print("Done: %d product(s) in %s" % (len(summary["products"]), summary["out"] or "– nothing left, folder removed"))
         return 0
     except ApkError as e:
         print("takota: %s" % e, file=sys.stderr)

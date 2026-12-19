@@ -14,6 +14,18 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.0.0/).
 
 ---
 
+## [0.3.0] – 2026-12-19
+
+### Added
+
+- **`takota.py remove`: take single products off the repository again**, by package name:
+  `python3 takota.py remove --out /opt/tak/webcontent/update com.example.plugin` (several
+  names at once are fine). The other APKs stay untouched, `product.inf` and `product.infz`
+  are written anew and the folder is swapped in one step — complete or not at all. A name
+  that is not offered changes nothing; removing the last product removes the folder.
+
+---
+
 ## [0.2.0] – 2026-12-13
 
 ### Added

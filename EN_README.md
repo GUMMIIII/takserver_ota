@@ -46,6 +46,14 @@ variants of one product that share a package name (tak.gov ships UAS Tool in two
 variants). The run names every file it left out and what it lost to; to offer the other
 one, take the unwanted file out of the source.
 
+To take single products off again, by package name (`takota.py list` and the column
+*Package* show it). The other APKs stay as they are, `product.inf` and `product.infz` are
+written anew, and the folder is swapped in one step; removing the last one removes the folder:
+
+```bash
+python3 takota.py remove --out /opt/tak/webcontent/update com.example.plugin
+```
+
 To look into an archive without writing anything:
 
 ```bash
@@ -56,6 +64,7 @@ python3 takota.py list ATAK-CIV_5.9.0_loadout.zip
 |--------|---------|
 | `--out DIR` | folder that becomes the repository (replaced as a whole) |
 | `--keep` | with `--out`: keep the APKs already offered in DIR |
+| `remove PACKAGE …` | take these packages off the repository in `--out`, keep the rest |
 | `--summary FILE` | write what was done as JSON (`-` = standard output, for scripts) |
 | `--quiet` | print nothing but errors |
 
